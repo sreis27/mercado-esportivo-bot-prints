@@ -9,7 +9,7 @@ jogos em dias diferentes fica no dia do 1º jogo; se as pernas que já acabaram 
 seguinte (fica no histórico da aposta como "Robô"; AP_MULTIPLA_DATA=desligado desliga).
 Na dúvida, não propõe; e quando propõe com ressalva, diz qual.
 """
-import os, re, sys, json, time, hashlib, unicodedata, traceback, concurrent.futures as cf
+import os, re, sys, json, time, hashlib, unicodedata, threading, traceback, concurrent.futures as cf
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import requests
@@ -247,18 +247,69 @@ def faz_fichas(cli, apostas):
 SES = requests.Session()
 SES.headers['User-Agent'] = 'rm-apurador-piloto/0.1 (python-requests)'
 
+# Quando a fonte recusa ou cai, "não achei o jogo" não quer dizer nada: o robô para de perguntar por um tempo
+# (5 min, dobrando até 30) e, enquanto isso, não mexe nas apostas nem esquece os jogos que já tinha achado.
+# Em 02/12/2026 a ESPN passou a recusar o robô às 14h42 e ele, sem saber, apagava os jogos achados e calava os avisos.
+PAUSA_MIN, PAUSA_MAX = 300, 1800
+FONTE = {'fora_desde': None, 'ate': 0.0, 'espera': 0, 'motivo': '', 'falhas': 0, 'log': 0.0}
+_FONTE_TRAVA = threading.Lock()
+
+def fonte_fora():
+    """Desde quando a fonte de placar está recusando ou fora do ar (datetime); None quando está respondendo."""
+    return FONTE['fora_desde']
+
+def em_pausa():
+    return bool(FONTE['fora_desde']) and time.time() < FONTE['ate']
+
+def fonte_falhou(motivo):
+    """A fonte não respondeu (recusou, deu erro ou caiu): conta a falha, avisa no log e pausa as perguntas."""
+    with _FONTE_TRAVA:
+        agora = time.time()
+        FONTE['falhas'] += 1
+        FONTE['motivo'] = motivo
+        if not FONTE['fora_desde']:
+            FONTE.update(fora_desde=agora_utc(), espera=PAUSA_MIN, log=agora)
+            log(f'PLACAR FORA: a ESPN não respondeu ({motivo}); a apuração e os avisos dos jogos esperam '
+                f'e o robô pergunta de novo em {PAUSA_MIN // 60} min')
+        else:
+            FONTE['espera'] = min(PAUSA_MAX, max(PAUSA_MIN, FONTE['espera'] * 2))
+            if agora - FONTE['log'] >= 1800:
+                FONTE['log'] = agora
+                log(f"placar ainda fora desde {FONTE['fora_desde'].astimezone(BRT).strftime('%d/%m %H:%M')} ({motivo}); "
+                    f"pergunto de novo em {FONTE['espera'] // 60} min")
+        FONTE['ate'] = agora + FONTE['espera']
+
+def fonte_voltou():
+    with _FONTE_TRAVA:
+        if FONTE['fora_desde']:
+            log(f"PLACAR VOLTOU: a ESPN respondeu de novo (estava fora desde "
+                f"{FONTE['fora_desde'].astimezone(BRT).strftime('%d/%m %H:%M')}, {FONTE['motivo']})")
+        FONTE.update(fora_desde=None, ate=0.0, espera=0, motivo='')
+
 def espn(url):
+    if em_pausa():
+        with _FONTE_TRAVA:
+            FONTE['falhas'] += 1                     # em pausa: nem pergunta
+        return None
+    motivo = ''
     for tent in range(3):
         try:
             r = SES.get(url, timeout=30)
             N_REQ[0] += 1
             if r.status_code == 200:
-                return r.json()
+                dados = r.json()
+                fonte_voltou()
+                return dados
             if r.status_code in (400, 404):
+                fonte_voltou()                       # a fonte respondeu: só não tem esse dado
                 return None
-        except Exception:
-            pass
+            motivo = f'HTTP {r.status_code}'
+            if r.status_code in (401, 403, 429):
+                break                                # recusou: insistir na hora só prolonga a recusa
+        except Exception as e:
+            motivo = type(e).__name__
         time.sleep(1.5 * (tent + 1))
+    fonte_falhou(motivo or 'sem resposta')
     return None
 
 def inteiro(v):
@@ -1244,6 +1295,11 @@ def ciclo(cli):
         if px and px > agora and a['id'] not in URGENTE:
             continue
         vez.append(a)
+    adiadas = 0
+    if vez and em_pausa():                          # placar fora: nem tenta; cada aposta fica como está e volta quando a pausa acabar
+        adiadas, vez = len(vez), []
+    falhas0 = FONTE['falhas']
+    ja0 = (set(JA_PERGUNTEI), set(JA_ADIANTE))
     casados = casa_lote(cli, vez, linhas) if vez else {}
     propostas = movidas = 0
     for a in vez:
@@ -1252,6 +1308,9 @@ def ciclo(cli):
             r = apura_aposta(a, l['ficha'], casados)
         except Exception:
             r = {'status': None, 'classe': 'erro', 'motivo': traceback.format_exc()[-300:].replace('\n', ' / '), 'ressalvas': [], 'jogos': []}
+        if FONTE['falhas'] > falhas0 and not r['status']:
+            adiadas += 1                            # a fonte falhou neste ciclo: "não achei o jogo" pode ser só isso; a linha fica como estava
+            continue
         atualiza(l, a, r, agora, hoje)
         gravar[a['id']] = l
         nova = data_seguinte(a, r) if MULTIPLA_DATA else None
@@ -1274,13 +1333,19 @@ def ciclo(cli):
             log(f"PROPOSTA {a['id'][:8]} {a['data_evento']} {a['esporte']} | {curto(a.get('evento'), 40)} ~ {curto(a.get('entrada'), 60)} | "
                 f"robô {r['status']} ({l['classe']}) | aposta {a['status']}{igual} | {curto(l['motivo'], 220)}")
 
+    if FONTE['falhas'] > falhas0:                   # o que o robô "já tentou" com a fonte fora não conta: tenta de novo quando ela voltar
+        JA_PERGUNTEI.intersection_update(ja0[0])
+        JA_ADIANTE.intersection_update(ja0[1])
     URGENTE.clear()
     if gravar:
         sb_grava(list(gravar.values()))
     abertas = sum(1 for a in apostas if (linhas.get(a['id']) or {}).get('ficha') and not (linhas.get(a['id']) or {}).get('final'))
+    fora_txt = ''
+    if fonte_fora():
+        fora_txt = f" | placar fora desde {fonte_fora().astimezone(BRT).strftime('%H:%M')} ({FONTE['motivo']}): {adiadas} adiada(s)"
     log(f"ciclo {agora.astimezone(BRT).strftime('%d/%m %H:%M')} | apostas na janela {len(apostas)} | fichas novas {feitas} | sem fonte {fora} | "
         f"na vez {len(vez)} | propostas {propostas} | datas mudadas {movidas} | abertas {abertas} | placar {N_REQ[0] - req0} pedidos | "
-        f"modelo {USO['ficha'][2] - uso0[0]}+{USO['casa'][2] - uso0[1]} chamadas")
+        f"modelo {USO['ficha'][2] - uso0[0]}+{USO['casa'][2] - uso0[1]} chamadas{fora_txt}")
     return {'apostas': len(apostas), 'fichas': feitas, 'vez': len(vez), 'propostas': propostas, 'movidas': movidas, 'gravadas': len(gravar)}
 
 
@@ -1762,7 +1827,8 @@ def avisos():
         return f"🎯 {linha_entrada(a)}"
 
     # uma mensagem por jogo
-    vivos, seguir = [], []
+    fora = fonte_fora()                             # placar fora: o jogo que já começou vai pro painel, sem placar
+    vivos, seguir, sem_placar = [], [], []
     for chave_j, j in sorted(jogos.items(), key=lambda x: x[1]['inicio']):
         chave = f"jogo:{j['esp']}:{j['id']}"
         e = MEM.get(chave) or {}
@@ -1772,6 +1838,8 @@ def avisos():
         if x is None or x.get('estado') == 'pre':
             if j['inicio'] > agora:
                 seguir.append(j)
+            elif fora and x is None and e.get('estado') != 'fim' and agora - j['inicio'] < timedelta(minutes=DUR.get(j['esp'], 120) + 60):
+                sem_placar.append(j)
             continue
         if x.get('estado') == 'in' or (not x['completo'] and x.get('estado') != 'post'):
             vivos.append(j)
@@ -1840,6 +1908,16 @@ def avisos():
                       f"{din(tot['lUSD'] + tot['rUSD'], 'USD', True)}"]
             if tot['conf']:
                 p.append(f"⚠️ {tot['conf']} pra conferir")
+        if fora:
+            p += ['', f"⚠️ Placar ao vivo parado desde {hora_brt(fora)}: a ESPN não está respondendo ao robô. "
+                      "Os avisos dos jogos voltam sozinhos quando ela responder."]
+            if sem_placar:
+                p.append('▶️ Já começaram (sem placar)')
+                for j in sem_placar[:12]:
+                    p.append(f"{ICONE.get(j['esp'], '•')} {hora_brt(j['inicio'])} {j['casa']} x {j['fora']} · {len(j['apostas'])} "
+                             + ('entrada' if len(j['apostas']) == 1 else 'entradas'))
+                if len(sem_placar) > 12:
+                    p.append(f'e mais {len(sem_placar) - 12}')
         if vivos:
             p += ['', '▶️ Ao vivo']
             for j in vivos[:12]:
