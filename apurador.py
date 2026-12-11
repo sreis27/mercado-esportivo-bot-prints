@@ -1355,7 +1355,9 @@ TG_CHAT = os.environ.get('TELEGRAM_CHAT', '')
 TG_MODO = os.environ.get('AP_TELEGRAM', 'desligado').strip().lower()     # desligado | ensaio (só escreve no log) | ligado
 TG_DESDE = de_iso(os.environ.get('AP_TELEGRAM_DESDE', ''))               # em ensaio: passa a mandar de verdade a partir desta hora
 AVISOS = int(os.environ.get('AP_AVISOS', '120') or 120)                  # segundos entre uma olhada e outra nos jogos ao vivo
-TETO_HORA = 90                                                           # mensagens novas por hora, no máximo (trava contra enxurrada)
+FECHAMENTO = os.environ.get('AP_FECHAMENTO', 'ligado').strip().lower() != 'desligado'      # o fechamento de ontem, às 7h
+DIVERGENCIAS = os.environ.get('AP_DIVERGENCIAS', 'ligado').strip().lower() != 'desligado'  # a lista das marcadas diferente do placar, às 7h
+TETO_HORA = 90                                                          # mensagens novas por hora, no máximo (trava contra enxurrada)
 MEM = {}            # chave -> {'msg_id', 'texto', 'estado', 'quando'}; em modo ligado também vai pra tabela apuracao_avisos
 MEM_OK = [False]    # já carregou da tabela?
 ENVIOS = []         # horários das mensagens novas (pra trava)
@@ -1955,8 +1957,8 @@ def avisos():
             except Exception as ex:
                 log('aviso: não consegui fixar o painel:', str(ex)[:160])
 
-    # fechamento de ontem: sai às 7h, com som, e vai sendo corrigido no lugar conforme as baixas entram
-    if brt.hour >= 7:
+    # fechamento de ontem: sai às 7h, com som, e vai sendo corrigido no lugar conforme as baixas entram (AP_FECHAMENTO=desligado: não sai)
+    if FECHAMENTO and brt.hour >= 7:
         ontem = brt.date() - timedelta(days=1)
         chave = f'fechamento:{ontem}'
         e = MEM.get(chave) or {}
@@ -1968,7 +1970,9 @@ def avisos():
                 av_manda(chave, txt, 'fechamento')
 
     # marcadas diferente do placar: uma vez por dia, logo depois do fechamento e sem som; corrigida no lugar quando alguma sai da lista
-    if brt.hour >= 7:
+    # (AP_DIVERGENCIAS=desligado: não sai, e a tabela apuracao_divergencias para de ser mantida; religada, ela se põe em dia
+    # com as propostas dos últimos 45 dias)
+    if DIVERGENCIAS and brt.hour >= 7:
         chave = f'divergencias:{brt.date()}'
         e = MEM.get(chave) or {}
         if e.get('msg_id') or brt.hour < 12:
@@ -1989,7 +1993,9 @@ def avisos():
 def main():
     log(f'apurador EM SOMBRA (só propõe; não marca resultado) | múltipla que segue viva muda de dia: {"sim" if MULTIPLA_DATA else "não"} | '
         f'modelo {MODELO} | ciclo {CICLO}s | janela -{ATRAS}/+{FRENTE} dias | '
-        f"telegram {TG_MODO}" + (f' (manda de verdade a partir de {iso(TG_DESDE)})' if TG_MODO == 'ensaio' and TG_DESDE else ''))
+        f"telegram {TG_MODO}" + (f' (manda de verdade a partir de {iso(TG_DESDE)})' if TG_MODO == 'ensaio' and TG_DESDE else '')
+        + f' | fechamento das 7h: {"ligado" if FECHAMENTO else "desligado"}'
+        + f' | marcadas diferente do placar: {"ligado" if DIVERGENCIAS else "desligado"}')
     if not SB_KEY or not os.environ.get('ANTHROPIC_KEY'):
         log('ERRO: falta SUPABASE_KEY ou ANTHROPIC_KEY nas variáveis do serviço')
         time.sleep(600)

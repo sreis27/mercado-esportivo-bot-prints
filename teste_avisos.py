@@ -377,6 +377,33 @@ curto_txt = m.texto_fechamento(date(2026, 11, 9), RELOGIO[0].astimezone(m.BRT), 
 m.TETO_MSG = teto
 confere('fechamento: com pouco espaço, corta antes e diz quantas faltaram', (len(curto_txt) <= 740, bool(re.search(r'\ne mais 5\d$', curto_txt))), (True, True))
 
+# ---------- AP_FECHAMENTO e AP_DIVERGENCIAS desligados: às 7h não sai o fechamento nem a lista (o resto segue)
+chamadas = []
+div_original = m.divergencias
+def div_contada():
+    chamadas.append(1)
+    return div_original()
+m.divergencias = div_contada
+m.FECHAMENTO, m.DIVERGENCIAS = False, False
+APOSTAS.append(ap('a8', 'Futebol', 'Simples', 'Time A x Time B', 'Time A', 'PENDING', 'BRL', 100, 0.2, '2.00', None, None, None, data='2026-11-11'))
+RELOGIO[0] = datetime(2026, 11, 11, 10, 1, tzinfo=timezone.utc)      # 07h01 de 11/11, com uma entrada no dia (pro painel sair)
+antes = len(TG)
+roda(m.avisos)
+saiu = [x[1].get('text') or '' for x in TG[antes:]]
+confere('desligados: às 7h não sai o fechamento nem a lista, e a lista nem é montada',
+        (any('Fechamento' in t for t in saiu), any('Marcadas diferente' in t for t in saiu), len(chamadas),
+         'fechamento:2026-11-10' in AVISOS_T, 'divergencias:2026-11-11' in AVISOS_T),
+        (False, False, 0, False, False))
+confere('desligados: o painel do dia segue saindo', any(t.startswith('📅 Hoje · qua 11/11') for t in saiu), True)
+m.FECHAMENTO, m.DIVERGENCIAS = True, True
+RELOGIO[0] = datetime(2026, 11, 11, 10, 3, tzinfo=timezone.utc)      # 07h03: religados, voltam a sair
+antes = len(TG)
+roda(m.avisos)
+saiu = [x[1].get('text') or '' for x in TG[antes:]]
+confere('religados: o fechamento volta a sair e a lista volta a ser montada',
+        (any(t.startswith('☀️ Fechamento de ontem · ter 10/11') for t in saiu), len(chamadas) > 0), (True, True))
+m.divergencias = div_original
+
 # ---------- erro do Telegram não vaza o token
 def post_ruim(url, **k): raise ConnectionError('falhou em ' + url)
 m.requests.post = post_ruim
