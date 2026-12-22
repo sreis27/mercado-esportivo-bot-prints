@@ -1451,7 +1451,11 @@ def agenda(r, a, agora, hoje, tentativas):
     if cl == 'sem_jogo':
         return (True, None) if hoje > D + timedelta(days=1) else (False, agora + timedelta(hours=3))
     if cl == 'sem_dado':
-        return (True, None) if hoje > D + timedelta(days=2) else (False, agora + timedelta(minutes=30))
+        if hoje > D + timedelta(days=2):
+            return True, None
+        # o jogo acabou agora e a fonte ainda está fechando os números dos jogadores: olha de novo logo, não em meia hora
+        agorinha = any(j['completo'] and j.get('fim_visto') and agora - j['fim_visto'] <= timedelta(minutes=25) for _, j, _, _ in r['jogos'])
+        return False, agora + timedelta(minutes=4 if agorinha else 30)
     return (True, None) if tentativas >= 6 else (False, agora + timedelta(minutes=30))
 
 def nome_time(t):

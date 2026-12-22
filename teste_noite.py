@@ -3,7 +3,8 @@
 1) o dia da aposta: nos esportes americanos, o jogo da 0h30 é da noite anterior, e a aposta feita à tarde não casa com o jogo da
    madrugada que já acabou (em novembro, cinco duplas saíram com os números da noite errada);
 2) a perna que só diz o jogador acha o jogo dele pelas outras apostas da noite, e não chuta quando elas não concordam;
-3) o texto da dupla em cada mensagem: só o que é daquele jogo, com o nome de quem está no outro.
+3) o texto da dupla em cada mensagem: só o que é daquele jogo, com o nome de quem está no outro;
+4) o jogo que acabou agora: a aposta é olhada de novo em minutos, que é quanto a fonte leva pra fechar os números.
 O robô inteiro com essas duplas, do intervalo ao fim da noite, está no 6 do teste_highlightly.py.
 """
 import os, sys
@@ -149,6 +150,16 @@ a6 = aposta('Pedro Ala 10+ pts + Bruno Pivô 10+ pts + Caio Armador 10+ pts + Da
 confere('mais de dois nos outros jogos: os dois primeiros e quantos mais', [rotulo(a6, l6, 'noite21'), rotulo(a6, l6, 'bucks')],
         ['Múltipla: Pedro Ala 10+ pts (+ Bruno Pivô, Caio Armador e mais 1) @4,50', 'Múltipla: Bruno Pivô 10+ pts + Caio Armador 10+ pts (+ Pedro Ala, Davi Lateral) @4,50'])
 confere('o mesmo jogador em dois jogos não acontece, mas não quebra', m.deste_jogo(a4, linha([PA, PA], (0, 'noite21', 'nome', D(21)), (1, 'bucks', 'nome', D(21))), 'noite21'), None)
+
+# ---------- 4) o jogo que acabou agora: a fonte leva uns minutos pra fechar os números dos jogadores
+AG = em(21, 23, 34)
+def quando(j, D_=D(21), hoje=D(21), cl='sem_dado'):
+    final, prox = m.agenda({'classe': cl, 'status': None, 'jogos': [(0, j, 0, 'nome')]}, {'D': D_}, AG, hoje, 1)
+    return final, prox and round((prox - AG).total_seconds() / 60)
+fechou = lambda minutos: dict(jogo('f', 'Boston Celtics', 'Utah Jazz', em(21, 21), acabou=True), fim_visto=AG - timedelta(minutes=minutos))
+confere('acabou agora e ainda sem os números: olha de novo em 4 min, não em meia hora', [quando(fechou(2)), quando(fechou(25))], [(False, 4), (False, 4)])
+confere('acabou faz tempo e segue sem os números, ou veio da ESPN (sem a hora do fim): meia hora', [quando(fechou(40)), quando(jogo('e', 'Boston Celtics', 'Utah Jazz', em(21, 21), acabou=True))], [(False, 30), (False, 30)])
+confere('três dias depois, desiste', quando(fechou(2), hoje=D(24)), (True, None))
 
 print('\nFALHAS:', falhas)
 sys.exit(1 if falhas else 0)
