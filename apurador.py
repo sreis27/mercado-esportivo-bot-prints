@@ -1538,6 +1538,42 @@ def curto(s, n):
     s = re.sub(r'\s+', ' ', str(s or ''))
     return s if len(s) <= n else s[:n - 1] + '…'
 
+# as palavras das entradas de jogador, encurtadas só quando o texto não cabe: 40% das entradas da NBA passavam de 70 letras e saíam cortadas
+_EST = r'(?:pts|reb|ast|roubos?|bloqueios?|tocos?|triplos?|cestas?|tr[êe]s)\b'
+CURTAS = [(re.compile(r'\b(?:pontos|points)\b', re.I), 'pts'), (re.compile(r'\b(?:rebotes|rebounds)\b', re.I), 'reb'),
+          (re.compile(r'\b(?:assist[êe]ncias|assists)\b', re.I), 'ast')]
+SINAIS = [(re.compile(r'\b(?:acima|mais)\s+(?:de\s+)?(?=\d+(?:[.,]\d+)?\s*' + _EST + ')', re.I), '+'),
+          (re.compile(r'\b(?:abaixo|menos)\s+(?:de\s+)?(?=\d+(?:[.,]\d+)?\s*' + _EST + ')', re.I), '-')]
+NOME_NA_PERNA = re.compile(r'((?!(?:acima|mais|abaixo|menos)\b)[^\W\d_][^\d+,]*?)\s+(?=(?:acima|mais|abaixo|menos|dupl[oa]|double|tripl[oea])\b|[+\-]?\d)', re.I)
+SO_ESTATISTICA = re.compile(_EST, re.I)
+OUTRA_DELE = re.compile(r'(?:(?:acima|mais|abaixo|menos)\s+(?:de\s+)?)?\d+(?:[.,]\d+)?\+?\s*' + _EST, re.I)
+
+def enxuta(s, n):
+    """A entrada em até n letras. A que não cabe sai encurtada: 'Pontos' vira 'pts', o jogador repetido nas pernas seguidas aparece uma vez
+    e, se ainda for preciso, 'Acima 17.5 pts' vira '+17.5 pts'. Só corta com … o que passar de n + 30."""
+    s = re.sub(r'\s+', ' ', str(s or '')).strip()
+    if len(s) <= n:
+        return s
+    for rx, v in CURTAS:
+        s = rx.sub(v, s)
+    partes, dono = [], None
+    for x in s.split(' + '):
+        m = NOME_NA_PERNA.match(x)
+        quem = norm_p(m.group(1)) if m else None
+        if m:                                             # o nome repetido dentro da mesma perna: 'Ja Morant 10+ ast, Ja Morant Double Double'
+            x = m.group(0) + re.sub(', ' + re.escape(m.group(1)) + r'\s+', ', ', x[m.end():])
+        if dono and (quem == dono or OUTRA_DELE.match(x)):
+            partes[-1] += ', ' + (x[m.end():] if quem else x)
+        else:
+            partes.append(x)
+            if quem or not SO_ESTATISTICA.match(x):       # 'Roubos + Bloqueios' é uma estatística só: segue do mesmo jogador
+                dono = quem
+    s = ' + '.join(partes)
+    if len(s) > n:
+        for rx, v in SINAIS:
+            s = rx.sub(v, s)
+    return curto(s, n + 30)
+
 def ciclo(cli):
     agora = agora_utc()
     hoje = agora.astimezone(BRT).date()
@@ -1789,7 +1825,7 @@ TETO_MSG = 3800     # o Telegram aceita 4096 por mensagem
 
 def nome_aposta(a, valor=False):
     """Evento, entrada, odd e casa numa linha curta; com valor=True, o valor apostado (R$ ou US$) antes da casa."""
-    ev, en = curto(a.get('evento'), 36), curto(a.get('entrada'), 48)
+    ev, en = curto(a.get('evento'), 36), enxuta(a.get('entrada'), 48)
     odd = f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else ''
     casa = ' · '.join(x for x in ((stake_txt(a) if valor else ''), casa_de(a)) if x)
     casa = f' · {casa}' if casa else ''
@@ -1984,7 +2020,7 @@ def texto_divergencias(lista):
         odd = f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else ''
         ress = (t.get('ressalva') or '').strip()
         bloco = ['', f"#{t.get('n') or '?'} · {d[8:10]}/{d[5:7]} · {icone_esporte(a)} {curto(a.get('evento'), 44) or 'sem evento'}",
-                 '🎯 ' + ' · '.join(x for x in (curto(a.get('entrada') or a.get('evento'), 60) + odd, stake_txt(a), casa_de(a)) if x),
+                 '🎯 ' + ' · '.join(x for x in (enxuta(a.get('entrada') or a.get('evento'), 60) + odd, stake_txt(a), casa_de(a)) if x),
                  f"{BOLA.get(a['status'], '⏳')} Marcada {NOME_MARCA.get(a['status'], a['status'])} ➜ "
                  f"{BOLA.get(t['placar'], '')} pelo placar ({t['prova']}) é {NOME_ST.get(t['placar'], t['placar'])}"]
         if ress:
@@ -2017,12 +2053,12 @@ def deste_jogo(a, l, jid):
             partes.append(x.strip())
     if not outros or vistos != set(daqui + outros):
         return None
-    return curto(' + '.join(partes), 70) + f" (+ {', '.join(outros[:2])}" + (f' e mais {len(outros) - 2}' if len(outros) > 2 else '') + ')'
+    return enxuta(' + '.join(partes), 70) + f" (+ {', '.join(outros[:2])}" + (f' e mais {len(outros) - 2}' if len(outros) > 2 else '') + ')'
 
 def rotulo_aposta(a, texto=None):
     tipo = (a.get('tipo_aposta') or '').strip()
     pre = (tipo + ': ') if tipo.lower() in ('dupla', 'tripla', 'multipla', 'múltipla') else ''
-    return pre + (texto or curto(a.get('entrada') or a.get('evento'), 70)) + (f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else '')
+    return pre + (texto or enxuta(a.get('entrada') or a.get('evento'), 70)) + (f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else '')
 
 CASAS = {'quando': 0.0, 'mapa': {}}
 

@@ -416,5 +416,26 @@ try:
 except Exception as e:
     erro = str(e)
 confere('erro do Telegram não carrega o token', ('SEGREDO123' in erro, erro), (False, 'telegram sendMessage: ConnectionError'))
+# a entrada que não cabe na mensagem sai encurtada, sem mudar número nem lado
+for nome, entrada, esperado in (
+        ('a que cabe fica como está', 'Ja Morant 10+ Assistências, Ja Morant Double Double', 'Ja Morant 10+ Assistências, Ja Morant Double Double'),
+        ('as palavras encurtam antes de tudo', 'Precious Achiuwa Acima 17.5 Pontos, Acima 8.5 Rebotes, Acima 1.5 Assistências',
+         'Precious Achiuwa Acima 17.5 pts, Acima 8.5 reb, Acima 1.5 ast'),
+        ('dupla: o sinal no lugar do Acima', 'Rui Hachimura Acima 18.5 Pontos, 6.5 Rebotes, 1.5 Assistências + Josh Hart Acima 9.5 Rebotes, Menos de 6,5 Assistências',
+         'Rui Hachimura +18.5 pts, 6.5 reb, 1.5 ast + Josh Hart +9.5 reb, -6,5 ast'),
+        ('o jogador repetido aparece uma vez', 'Tyler Kolek Acima 15.5 Pontos + Tyler Kolek Acima 5.5 Rebotes + Khaman Maluach Acima 11.5 Pontos + Khaman Maluach Duplo Duplo',
+         'Tyler Kolek +15.5 pts, +5.5 reb + Khaman Maluach +11.5 pts, Duplo Duplo'),
+        ('a perna sem nome segue do mesmo jogador, com o lado dela', 'Luka Doncic Acima 9.5 Rebotes + Abaixo 9.5 Assistências + Jaden McDaniels Acima 19.5 Pontos + Acima 9.5 Rebotes',
+         'Luka Doncic +9.5 reb, -9.5 ast + Jaden McDaniels +19.5 pts, +9.5 reb'),
+        ('perna de time no meio não vira do jogador', 'LeBron James Acima 9.5 Pontos + Los Angeles Lakers vence o jogo + LeBron James Acima 5.5 Rebotes',
+         'LeBron James +9.5 pts + Los Angeles Lakers vence o jogo + LeBron James +5.5 reb'),
+        ('roubos + bloqueios é uma estatística só', 'Victor Wembanyama Acima 24.5 Pontos, Acima 9.5 Roubos + Bloqueios, Acima 11.5 Rebotes',
+         'Victor Wembanyama +24.5 pts, +9.5 Roubos + Bloqueios, +11.5 reb'),
+        ('total e handicap de time ficam por extenso', 'Menos de 179.5 Total (Bahcesehir Koleji x KK Bosna) + Trabzonspor +11.5 Handicap (Nanterre)',
+         'Menos de 179.5 Total (Bahcesehir Koleji x KK Bosna) + Trabzonspor +11.5 Handicap (Nanterre)')):
+    confere('rótulo: ' + nome, m.enxuta(entrada, 70), esperado)
+longa = 'Resultado Correto 0:3 (Fragolad Kagoshima x Wolfdogs Nagoya) + Volei Renata Vencedor (Volei Renata x Monte Carmelo Clube)'
+confere('rótulo: o que ainda não cabe é cortado', (len(m.enxuta(longa, 70)), m.enxuta(longa, 70)[-1]), (100, '…'))
+confere('rótulo: vazio', (m.enxuta(None, 70), m.enxuta('  ', 70)), ('', ''))
 print('FALHAS:', falhas)
 sys.exit(1 if falhas else 0)
