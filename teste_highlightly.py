@@ -5,6 +5,7 @@
    a chave recusada, a cota separada ou uma só pros dois esportes;
 3) o robô inteiro com a ESPN recusando: acha o jogo, avisa que começou, edita o placar, dá o resultado e propõe;
 4) o ensaio: faz tudo isso só no log, sem gravar e sem mandar nada.
+5) os números dos jogadores da NBA na mensagem do jogo: no intervalo, no 4º quarto e no fim, só se a cota der.
 """
 import os, sys, json, re, io, copy, contextlib
 from datetime import date, datetime, timedelta, timezone
@@ -395,6 +396,103 @@ tudo = buf.getvalue()
 confere('o laço do robô roda com o ensaio junto, sem erro', ('ERRO' in tudo, 'segunda fonte de placar (Highlightly): ensaio' in tudo, tudo.count('ENSAIO HL | ciclo') >= 2, 'Lazio 1x0 Napoli' in tudo), (False, True, True, True))
 confere('no log, um exemplo de cada resposta da fonte, sem a chave', ('ENSAIO HL | amostra [lista futebol · First half]' in tudo, 'ENSAIO HL | amostra [lista nba]' in tudo or 'amostra [lista nba · Not started]' in tudo, 'chave-de-mentira' in tudo), (True, True, False))
 confere('o laço com o ensaio não mandou nada além do painel de sempre', [k for k, _ in TG if k == 'sendMessage'], ['sendMessage'])
+
+# ---------- 5) os números dos jogadores com o jogo andando (AP_PARCIAIS)
+perna = lambda jog, met, linha, lado='over', **k: dict(dict(esp='nba', a='Lakers', b='Jazz', tipo='jogador', jog=jog, met=met, lado=lado, linha=linha), **k)
+confere('os pontos do jogo em que vale ler: do intervalo ao 3º quarto e do fim do 3º em diante',
+        [h.marca(h.normaliza('nba', nba(8, 'A B', 'C D', '2026-11-10T00:30:00.000Z', d, ((1,), (2,)), per), D9, m.norm))
+         for d, per in (('In progress', 1), ('In progress', 2), ('End period', 1), ('End period', 2), ('Half time', 2), ('In progress', 3), ('End period', 3), ('In progress', 4), ('In progress', 5), ('Finished', 4))],
+        [None, None, None, 'intervalo', 'intervalo', 'intervalo', '4q', '4q', '4q', None])
+confere('no futebol, não lê jogador com o jogo andando', h.marca(h.normaliza('futebol', fut(7, 'A', 'B', '2026-11-09T19:00:00.000Z', desc='Half time', placar='1 - 0', minuto=45), D9, m.norm)), None)
+confere('quanto fez contra a linha: over, over batido, linha inteira, under, under estourado e a soma', [
+        m.quanto_fez(perna('x', 'pontos', 12.5), 8.0), m.quanto_fez(perna('x', 'pontos', 12.5), 13.0), m.quanto_fez(perna('x', 'rebotes', 8), 8.0),
+        m.quanto_fez(perna('x', 'pontos', 12.5, 'under'), 12.0), m.quanto_fez(perna('x', 'assistencias', 4, 'under'), 4.0), m.quanto_fez(perna('x', 'pontos+rebotes+assistencias', 30.5), 21.0)],
+        ['8/13 pts', '13/13 pts ✅', '8/9 reb', '12 pts (até 12)', '4 ast (na linha)', '21/31 pts+reb+ast'])
+confere('no fim do jogo, cada número sai com o ✅ ou o ❌ dele, e o que parou na linha inteira diz isso', [
+        m.quanto_fez(perna('x', 'pontos', 12.5), 8.0, True), m.quanto_fez(perna('x', 'pontos', 12.5), 13.0, True), m.quanto_fez(perna('x', 'rebotes', 8), 8.0, True),
+        m.quanto_fez(perna('x', 'pontos', 12.5, 'under'), 12.0, True), m.quanto_fez(perna('x', 'pontos', 12.5, 'under'), 13.0, True)],
+        ['8/13 pts ❌', '13/13 pts ✅', '8 reb (na linha)', '12 pts (até 12) ✅', '13 pts (até 12) ❌'])
+
+def pp(nome, pts, reb, ast, minutos=18):
+    r = pj(nome, pts, reb, minutos); r['statistics'][3]['value'] = ast
+    return r
+def box21(lebron, davis, outros=(0, 0), kessler=(0, 0, 0, 0)):
+    BOX[('nba', 21)] = [{'team': {'id': 211}, 'boxScores': [pp('LeBron James', *lebron), pp('Anthony Davis', *davis), pp('Outro Laker', outros[0], 0, 0)]},
+                        {'team': {'id': 212}, 'boxScores': [pp('Walker Kessler', *kessler), pp('Um do Jazz', outros[1], 0, 0)]}]
+def poe(desc, periodo, q):
+    JOGOS['nba'][21]['state'].update(description=desc, period=periodo, clock='5:00', score={'homeTeam': list(q[0]), 'awayTeam': list(q[1])})
+def leituras():
+    return sum(1 for p in PEDIDOS if p[1].startswith('/box-score'))
+def do_jogo():
+    """O texto de agora da mensagem do jogo dos Lakers."""
+    return ([t for t in textos() if 'Los Angeles Lakers' in t.split('\n')[0] and not t.startswith('🏁')] or [''])[-1]
+APOSTAS_5 = [aposta('j1', 'Lakers x Jazz', 'LeBron 25+ pontos e 8+ rebotes', 'NBA'), aposta('j2', 'Lakers x Jazz dois', 'LeBron 5+ ast e Davis 10+ reb', 'NBA'),
+             aposta('j3', 'Lakers x Jazz under', 'Kessler menos de 9.5 pontos', 'NBA'), aposta('j4', 'Lakers', 'Lakers ML', 'NBA'),
+             aposta('j5', 'Lakers x Jazz duplo', 'LeBron James 8+ Assistências, LeBron James Duplo Duplo', 'NBA')]
+FICHAS.update({'Lakers x Jazz': [perna('LeBron James', 'pontos', 24.5), perna('LeBron James', 'rebotes', 7.5)],
+               'Lakers x Jazz dois': [perna('LeBron James', 'assistencias', 4.5), perna('Anthony Davis', 'rebotes', 9.5)],
+               'Lakers x Jazz under': [perna('Walker Kessler', 'pontos', 9.5, 'under')],
+               # do jeito que o modelo gravava antes: '8+' com a linha 8, e o duplo-duplo sem conta
+               'Lakers x Jazz duplo': [perna('LeBron James', 'assistencias', 8), dict(esp='nba', a='Lakers', b='Jazz', tipo='outro')]})
+def noite(parciais, cota=100):
+    as_(0, 20, dia=10); monta_jogos(); limpa('ligado'); m.PARCIAIS = parciais; m.PARCIAL_LOG.clear(); SAIDA.clear()
+    COTA['nba'] = cota
+    APOSTAS[:] = copy.deepcopy(APOSTAS_5)
+    passa(4)
+    as_(0, 33, dia=10); poe('In progress', 1, ((4,), (6,)))
+    passa(8)
+    poe('In progress', 2, ((30, 9), (28, 11))); passa(16)
+noite('ligado')
+confere('no 1º e no 2º quarto não lê jogador: a mensagem é a de sempre', (leituras(), do_jogo().split('\n')[0], '↳' in do_jogo()), (0, '🏀 Los Angeles Lakers 39x39 Utah Jazz · 2º quarto', False))
+box21((12, 4, 5), (10, 3, 1), (30, 45), (0, 0, 0, 0))
+poe('Half time', 2, ((30, 25), (28, 28))); passa(8)
+t = do_jogo().split('\n')
+confere('no intervalo: uma leitura, e os números embaixo de cada entrada', (leituras(), t[0], re.sub(r'\d\d:\d\d', 'HH:MM', t[1])), (1, '🏀 Los Angeles Lakers 55x56 Utah Jazz · intervalo', '📊 Jogadores no intervalo (HH:MM)'))
+confere('um jogador: só os números; dois: o nome na frente; quem não entrou; e a que não é de jogador fica sem a linha', [x for x in t[2:]],
+        ['🎯 LeBron 25+ pontos e 8+ rebotes @1,90 · R$ 500,00 · 1win', '↳ 12/25 pts · 4/8 reb',
+         '🎯 LeBron 5+ ast e Davis 10+ reb @1,90 · R$ 500,00 · 1win', '↳ LeBron James 5/5 ast ✅ · Anthony Davis 3/10 reb',
+         '🎯 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win', '↳ ainda não jogou',
+         '🎯 Lakers ML @1,90 · R$ 500,00 · 1win',
+         '🎯 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win', '↳ 5/8 ast · duplo-duplo 1/2 (12 pts, 4 reb, 5 ast)'])
+poe('In progress', 3, ((30, 25, 12), (28, 28, 9))); passa(14)
+confere('no 3º quarto não lê de novo: o placar anda e os números do intervalo ficam', (leituras(), do_jogo().split('\n')[0], '📊 Jogadores no intervalo' in do_jogo(), '↳ 12/25 pts · 4/8 reb' in do_jogo()),
+        (1, '🏀 Los Angeles Lakers 67x65 Utah Jazz · 3º quarto', True, True))
+box21((22, 8, 7), (15, 8, 2), (40, 60), (4, 9, 0))
+poe('In progress', 4, ((30, 25, 20, 5), (28, 28, 20, 4))); passa(14)
+confere('no 4º quarto, a segunda leitura, uma só', (leituras(), '📊 Jogadores no 4º quarto' in do_jogo(), '↳ 22/25 pts · 8/8 reb ✅' in do_jogo(), '↳ 4 pts (até 9)' in do_jogo()), (2, True, True, True))
+box21((27, 9, 8), (20, 12, 2), (54, 80), (12, 13, 0))
+poe('Finished', 4, ((30, 25, 20, 26), (28, 28, 20, 16))); passa(1)
+confere('o jogo acabou e o resultado ainda não saiu: ficam os últimos números', (do_jogo().split('\n')[0], '📊 Jogadores no 4º quarto' in do_jogo()), ('🏀 Los Angeles Lakers 101x92 Utah Jazz · fim de jogo', True))
+passa(20)
+fim = [t for t in textos('sendMessage') if t.startswith('🏁')]
+confere('no fim, os números finais ao lado de cada resultado', [x for x in (fim or [''])[0].split('\n')],
+        ['🏁 Fim · Los Angeles Lakers 101x92 Utah Jazz',
+         '🟢 LeBron 25+ pontos e 8+ rebotes @1,90 · R$ 500,00 · 1win · green (robô)', '↳ 27/25 pts ✅ · 9/8 reb ✅',
+         '🟢 LeBron 5+ ast e Davis 10+ reb @1,90 · R$ 500,00 · 1win · green (robô)', '↳ LeBron James 8/5 ast ✅ · Anthony Davis 12/10 reb ✅',
+         '🔴 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 12 pts (até 9) ❌',
+         '🟢 Lakers ML @1,90 · R$ 500,00 · 1win · green (robô)',
+         '🔴 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 8/8 ast ✅ · duplo-duplo 1/2 ❌ (27 pts, 9 reb, 8 ast)'])
+confere('a mensagem do jogo também fica com os números finais, e o jogo inteiro gastou 3 leituras de jogador', (do_jogo().split('\n')[0], '↳ 27/25 pts ✅ · 9/8 reb ✅' in do_jogo(), '📊' in do_jogo(), leituras()),
+        ('🏀 Los Angeles Lakers 101x92 Utah Jazz · fim de jogo', True, False, 3))
+confere('o dia coube na cota', COTA['nba'] > 0, True)
+print(f"      (NBA: {100 - COTA['nba']} consultas)")
+
+noite('ligado', cota=16)
+box21((12, 4, 5), (10, 3, 1), (30, 45))
+poe('Half time', 2, ((30, 25), (28, 28))); passa(20)
+confere('cota curta: o placar vem primeiro, sem ler jogador', (leituras(), do_jogo().split('\n')[0], '↳' in do_jogo()), (0, '🏀 Los Angeles Lakers 55x56 Utah Jazz · intervalo', False))
+
+noite('ensaio')
+box21((12, 4, 5), (10, 3, 1), (30, 45))
+poe('Half time', 2, ((30, 25), (28, 28))); passa(10)
+tudo = '\n'.join(SAIDA)
+confere('em ensaio, os números vão só pro log, uma vez por leitura', (leituras(), any('↳' in t for t in textos()), tudo.count('PARCIAL (só no log) [nba:hl21]'), '↳ 12/25 pts · 4/8 reb' in tudo), (1, False, 1, True))
+
+noite('desligado')
+box21((12, 4, 5), (10, 3, 1), (30, 45))
+poe('Half time', 2, ((30, 25), (28, 28))); passa(10)
+confere('desligado, nem lê', (leituras(), '↳' in do_jogo()), (0, False))
+m.PARCIAIS = 'desligado'
 
 print('\nFALHAS:', falhas)
 sys.exit(1 if falhas else 0)

@@ -11,7 +11,7 @@ Na dúvida, não propõe; e quando propõe com ressalva, diz qual.
 
 O placar vem da ESPN e, com ela fora, da Highlightly (highlightly.py), só no futebol e na NBA e só das apostas em aberto.
 """
-import os, re, sys, copy, json, time, hashlib, contextlib, unicodedata, threading, traceback, concurrent.futures as cf
+import os, re, sys, copy, json, math, time, hashlib, contextlib, unicodedata, threading, traceback, concurrent.futures as cf
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import requests
@@ -163,7 +163,7 @@ Cada perna (omita as chaves que não se aplicam):
   "ambos_marcam" = lado "sim" ou "nao".
   "jogador" = estatística de um jogador: "jog" (nome completo), "met", lado "over" ou "under", "linha". Marcar a qualquer momento = met "gols", over, linha 0.5.
   "outro" = qualquer mercado que não cabe acima (método de vitória, placar exato, intervalo/final, primeiro a marcar, etc.).
-- "met": o que se conta. Use: "gols", "pontos", "cartoes", "escanteios", "chutes", "chutes_no_gol", "faltas", "impedimentos", "rebotes", "assistencias", "triplos", "roubos", "tocos", "turnovers", "recepcoes", "jardas_recebidas", "jardas_corridas", "jardas_passe", "defesas". Soma de estatísticas numa linha só: junte com "+", ex.: "pontos+rebotes+assistencias". Se não estiver na lista, escreva um nome curto. Em handicap e total, se omitido vale gols (futebol, hóquei) ou pontos (NBA, NFL).
+- "met": o que se conta. Use: "gols", "pontos", "cartoes", "escanteios", "chutes", "chutes_no_gol", "faltas", "impedimentos", "rebotes", "assistencias", "triplos", "roubos", "tocos", "turnovers", "duplo_duplo", "triplo_duplo", "recepcoes", "jardas_recebidas", "jardas_corridas", "jardas_passe", "defesas". Soma de estatísticas numa linha só: junte com "+", ex.: "pontos+rebotes+assistencias". Se não estiver na lista, escreva um nome curto. Em handicap e total, se omitido vale gols (futebol, hóquei) ou pontos (NBA, NFL).
 - "per": "jogo" (padrão, pode omitir) | "1t" | "2t" (tempo ou metade) | "q1".."q4" (quarto) | "1p".."3p" (período do hóquei).
 - "regra": "pa" quando a entrada diz "com PA", "(com PA)", "pagamento antecipado", "2 gols de vantagem" ou parecido; "sem_pa" quando diz "sem PA" ou "(sem PA)" (o dono avisa que a casa não paga antecipado). PA aqui é sempre pagamento antecipado, nunca conta ou nome. Sem nada disso, omita "regra".
 
@@ -171,6 +171,8 @@ CONVENÇÕES DO TEXTO
 - "Over", "Mais de", "Acima", "X+" e "+X" antes de uma estatística ("+6.5 Assistências", "12.5+ Pontos") = over. "Under", "Menos de", "Abaixo" e "-X" antes de uma estatística ("-9.5 Pontos") = under.
 - Em handicap, o número depois do time é a linha dele: "Time -1", "Time (+3.5)"; "Time (3.5)" = +3.5. "1", "H1", "Casa" = lado "a"; "2", "H2", "Fora" = lado "b". "H1 (0)" = handicap do lado "a", linha 0.
 - "Jogador Acima 10.5 Pontos, Acima 3.5 Rebotes, Acima 1.5 Assistências" são TRÊS pernas (cada estatística tem a sua linha; a palavra "Acima" pode aparecer só na primeira). "Jogador +19.5 Pontos, Rebotes e Assistências" ou "Acima 43.5 Pontos + Assistências + Rebotes" é UMA perna com a soma.
+- "X+" com número inteiro ("15+ Pontos", "10+ Rebotes", "4+") é X ou mais: over com a linha X menos meio (15+ = 14.5, 10+ = 9.5). É assim em toda casa: isso não é dúvida.
+- "Duplo Duplo", "Double Double", "Triplo Duplo" ou "Triple Double" é perna de jogador: met "duplo_duplo" ou "triplo_duplo", lado "over", linha 0.5. Sem nome na seleção, é o jogador da seleção anterior. Também não é dúvida.
 - Vírgula decimal vale como ponto ("6,5" = 6.5).
 - "Time (Half-Time)", "Time HT", "Time 1º tempo", "Time (Intervalo)" = "1x2" com "per":"1t" (o time vence o 1º tempo). Não é "outro".
 - Se a entrada cita um time e um total ("Kilmarnock Over 0.5" no mercado Gols), é total daquele time.
@@ -198,7 +200,8 @@ Entrada:
  {"i":15,"esporte":"Futebol","tipo":"Simples","mercado":"Anytimes","evento":"SK Sturm Graz x NK Celje","entrada":"Oumar Diakite"},
  {"i":16,"esporte":"NHL","tipo":"Simples","mercado":"ML","evento":"Capitals x Senators","entrada":"Capitals"},
  {"i":17,"esporte":"UFC","tipo":"Simples","mercado":"Método de vitória","evento":"Jon Jones x Tom Aspinall","entrada":"Aspinall por KO ou submissão"},
- {"i":18,"esporte":"Basquete","tipo":"Simples","mercado":"ML","evento":"Flamengo x Franca","entrada":"Franca"}]
+ {"i":18,"esporte":"Basquete","tipo":"Simples","mercado":"ML","evento":"Flamengo x Franca","entrada":"Franca"},
+ {"i":19,"esporte":"NBA","tipo":"Criar aposta","mercado":"Múltiplos","evento":"Dupla","entrada":"Josh Hart 10+ Pontos, 8+ Rebotes, Duplo Duplo"}]
 Saída:
 [{"i":1,"pernas":[{"esp":"futebol","a":"Cuiabá","b":"Juventude","tipo":"1x2","lado":"b"}],"duvida":""},
  {"i":2,"pernas":[{"esp":"futebol","a":"Atalanta","b":"Lecce","tipo":"total","met":"gols","lado":"over","linha":3.75}],"duvida":""},
@@ -217,7 +220,8 @@ Saída:
  {"i":15,"pernas":[{"esp":"futebol","a":"Sturm Graz","b":"NK Celje","tipo":"jogador","jog":"Oumar Diakite","met":"gols","lado":"over","linha":0.5}],"duvida":""},
  {"i":16,"pernas":[{"esp":"nhl","a":"Washington Capitals","b":"Ottawa Senators","tipo":"vencedor","lado":"a"}],"duvida":""},
  {"i":17,"pernas":[{"esp":"mma","a":"Jon Jones","b":"Tom Aspinall","tipo":"outro"}],"duvida":""},
- {"i":18,"pernas":[{"esp":"outro"}],"duvida":""}]"""
+ {"i":18,"pernas":[{"esp":"outro"}],"duvida":""},
+ {"i":19,"pernas":[{"esp":"nba","tipo":"jogador","jog":"Josh Hart","met":"pontos","lado":"over","linha":9.5},{"esp":"nba","tipo":"jogador","jog":"Josh Hart","met":"rebotes","lado":"over","linha":7.5},{"esp":"nba","tipo":"jogador","jog":"Josh Hart","met":"duplo_duplo","lado":"over","linha":0.5}],"duvida":""}]"""
 
 SISTEMA_CASA = """Você casa apostas esportivas com jogos de uma lista. Para cada perna, diga qual jogo da lista é o jogo da aposta, ou null se ele não está na lista.
 Só case com certeza de que é o MESMO jogo: mesmos times (traduções, apelidos e abreviações valem), mesma categoria. Não case time principal com sub-20, sub-23, B ou reservas, nem masculino com feminino (olhe a liga). Se a perna cita só um time, case com o jogo desse time, desde que só exista um na lista. Na dúvida, null. A maioria das pernas pode não estar na lista.
@@ -248,6 +252,67 @@ def faz_fichas(cli, apostas):
         for r in ex.map(um, lotes):
             fichas.update(r)
     return fichas
+
+
+# O que o texto da aposta diz sem margem pra dúvida e a leitura às vezes não pega (conferido nas apostas de nov e dez/2026):
+# "15+ Pontos" saía ora com a linha 14,5, ora com 15 (que devolveria a aposta com 15 cravados), e duplo-duplo ficava sem apuração.
+RE_DUPLO = re.compile(r"\b(tripl[oea]s?[\s-]*dupl[oa]s?|triple[\s-]*double|tripl\w*\.{2,}|dupl[oa]s?[\s-]*dupl[oa]s?|double[\s-]*double|doubl\w*\.{2,})", re.I)
+RE_NOME_SOBRA = re.compile(r"(\b(acima|mais|over|marcar|fazer)\b(\s+de)?)?\s*(0[.,]5|1\+)?\s*[:(-]*\s*$", re.I)
+DUPLO = {'duplo_duplo': 2, 'triplo_duplo': 3}                 # em quantas estatísticas o jogador precisa de 10 ou mais
+
+def selecoes(txt):
+    """As seleções do texto da aposta, na ordem: separadas por ' + ' ou por vírgula (a do decimal, '12,5', não separa)."""
+    return [x.strip() for x in re.split(r'\s\+\s|,\s+', txt or '') if x.strip()]
+
+def acerta_ficha(f, a):
+    """Acerta na ficha o que o texto diz: 'X+' é X ou mais, e duplo-duplo é conta do jogador. Devolve a mesma ficha se não tem o que acertar."""
+    pernas, txt = (f or {}).get('pernas') or [], str(a.get('entrada') or '')
+    if not pernas or not txt:
+        return f
+    novas, mudou, segs = [], False, selecoes(txt)
+    for k, p in enumerate(pernas):
+        linha = num(p.get('linha')) if isinstance(p, dict) else None
+        if linha and linha == int(linha) and p.get('tipo') in ('jogador', 'total') and p.get('lado') == 'over':
+            n = str(int(linha))
+            if re.search(rf'(?<![\d.,]){n}\+(?!\s*\d)', txt) and not re.search(rf'\b(acima|over|mais)\s+(de\s+)?{n}(?![\d.,+])', txt, re.I):
+                p, mudou = dict(p, linha=linha - 0.5), True
+        elif isinstance(p, dict) and p.get('esp') == 'nba' and p.get('tipo') in ('outro', None) and len(segs) == len(pernas):
+            m = RE_DUPLO.search(segs[k])
+            if m and not re.search(r'\bn[ãa]o\b', segs[k], re.I):
+                jog = RE_NOME_SOBRA.sub('', segs[k][:m.start()]).strip()
+                jog = jog or next((q['jog'] for q in reversed(novas) if isinstance(q, dict) and q.get('jog')), None)
+                if jog:
+                    p, mudou = dict(p, tipo='jogador', jog=jog, met='triplo_duplo' if m.group(1).lower().startswith('tripl') else 'duplo_duplo',
+                                    lado='over', linha=0.5), True
+        novas.append(p)
+    duvida = duvida_que_fica(f.get('duvida'), novas)
+    if not mudou and duvida == (f.get('duvida') or ''):
+        return f
+    return dict(f, pernas=novas, duvida=duvida)
+
+def acerta_linhas(apostas, linhas):
+    """Põe a ficha certa em cada linha já gravada. A aposta em aberto que o robô tinha largado por causa de um duplo-duplo volta pra fila."""
+    for a in apostas:
+        l = linhas.get(a['id'])
+        if not l or not l.get('ficha'):
+            continue
+        f = acerta_ficha(l['ficha'], a)
+        if f is not l['ficha']:
+            l['ficha'] = f
+            if l.get('final') and l.get('classe') == 'mercado' and a.get('status') == 'PENDING' and not l.get('status_proposto'):
+                l.update(final=False, proxima_em=None)
+
+def duvida_que_fica(txt, pernas):
+    """Tira da dúvida da leitura o que as regras de 'X+' e de duplo-duplo já respondem; o resto fica como veio."""
+    fica = []
+    tem_duplo = any(isinstance(p, dict) and p.get('met') in DUPLO for p in pernas) and not any(isinstance(p, dict) and p.get('tipo') in ('outro', None) for p in pernas)
+    for x in re.split(r'\s*;\s*', txt or ''):
+        problema = re.search(r"cortad|\.\.\.|n[ãa]o parece|nenhum dos|incomplet|assumid|\bsoma\b|dois times|evento|jogos?\b|n[ãa]o aparece|mas pode ser outra", x, re.I)
+        do_mais = re.search(r"\b\d+\+|\b[XN]\+|linhas? inteiras?|valor exato|\.5\b", x)
+        da_casa = re.search(r"^(e |idem|se a (casa|apura)|se o (sistema|programa)|a (casa|apura)|confirm|n[ãa]o sei se a casa|n[ãa]o [ée] claro se a casa|o usual|em estat|a diferen|vale tamb|equivalen|converti|supondo)", x, re.I)
+        if x and (problema or not (do_mais or da_casa or (tem_duplo and (RE_DUPLO.search(x) or re.search(r'dupl[oa]|double|tripl', x, re.I))))):
+            fica.append(x)
+    return '; '.join(fica)
 
 
 # ------------------------------------------------------------------ fonte de placar
@@ -743,22 +808,47 @@ MET_NFL = {'recepcoes': ('receiving', 'receptions'), 'jardas_recebidas': ('recei
            'jardas_corridas': ('rushing', 'rushingYards'), 'jardas_passe': ('passing', 'passingYards')}
 MET_NHL = {'gols': 'goals', 'assistencias': 'assists', 'chutes': 'shotsTotal', 'chutes_no_gol': 'shotsTotal', 'defesas': 'saves'}
 
+CINCO = (('points', 'pts'), ('rebounds', 'reb'), ('assists', 'ast'), ('steals', 'roubos'), ('blocks', 'tocos'))   # as que contam pro duplo-duplo
+
+def quantos_de_dez(stats):
+    """Em quantas estatísticas o jogador tem 10 ou mais; None se a fonte não trouxe as três principais."""
+    if any(num(stats.get(k)) is None for k, _ in CINCO[:3]):
+        return None
+    return sum(1 for k, _ in CINCO if (num(stats.get(k)) or 0) >= 10)
+
+def numeros_do_duplo(esp, jogadores, nome):
+    """'11 pts, 7 reb, 3 ast' do jogador, com roubos e tocos só quando pesam na conta. Vazio se não deu pra ver."""
+    chave = acha_jogador(nome, jogadores) if esp == 'nba' else None
+    j = next((j for j in jogadores if chave and norm_p((j['nomes'] or [''])[0]) == chave), None)
+    if not j or j['fora']:
+        return ''
+    v = [(num(j['stats'].get(k)), n) for k, n in CINCO]
+    return ', '.join(f'{x:g} {n}' for i, (x, n) in enumerate(v) if x is not None and (i < 3 or x >= 5))
+
 def stat_jogador(jogo, nome, met):
     """Valor da estatística do jogador no jogo, ou 'VOID' se ele não jogou."""
-    esp = jogo['esp']
     r = resumo(jogo, True)
     if not r or not r['jogadores']:
         raise NaoSei('sem_dado', 'fonte sem jogadores deste jogo')
-    chave = acha_jogador(nome, r['jogadores'])
+    return stat_na_lista(jogo['esp'], r['jogadores'], nome, met)
+
+def stat_na_lista(esp, jogadores, nome, met):
+    """Valor da estatística do jogador nesta lista (a do jogo acabado ou a de agora), ou 'VOID' se ele não jogou."""
+    chave = acha_jogador(nome, jogadores)
     if not chave:
         raise NaoSei('sem_dado', 'jogador não achado: ' + str(nome))
-    linhas = [j for j in r['jogadores'] if norm_p((j['nomes'] or [''])[0]) == chave]
+    linhas = [j for j in jogadores if norm_p((j['nomes'] or [''])[0]) == chave]
     if all(j['fora'] for j in linhas):
         return 'VOID'
     total = 0.0
     for parte in str(met or '').split('+'):
         parte = parte.strip()
-        if esp == 'nba':
+        if esp == 'nba' and parte in DUPLO:
+            v = quantos_de_dez(linhas[0]['stats'])
+            if v is None:
+                raise NaoSei('sem_dado', 'fonte sem os números do jogador')
+            v = float(v >= DUPLO[parte])
+        elif esp == 'nba':
             k = MET_NBA.get(parte)
             v = linhas[0]['stats'].get(k) if k else None
             if isinstance(v, str) and '-' in v and parte == 'triplos':
@@ -945,6 +1035,9 @@ def apura_perna(p, jogo, ia, ap, so_regulamentar=False):
         ressalva = None
         if esp == 'futebol' and met != 'gols' and abs(v - linha) < 1.0:
             ressalva = f'{met} do jogador a {abs(v - linha):g} da linha: a contagem da casa pode ser outra'
+        if met in DUPLO:
+            nums = numeros_do_duplo(esp, (resumo(jogo, True) or {}).get('jogadores') or [], p['jog'])
+            return cmp_total(v, linha, lado), ev + f" {p['jog']} {met.replace('_', '-')}: {'sim' if v else 'não'}" + (f' ({nums})' if nums else ''), ressalva
         return cmp_total(v, linha, lado), ev + f" {p['jog']} {met}={v:g} {lado} {linha:g}", ressalva
 
     raise NaoSei('mercado', 'tipo ' + str(tipo))
@@ -1347,7 +1440,7 @@ def hl_acompanha(aps, linhas):
     if not hl_ativa():
         return
     agora = agora_utc()
-    jogos = {e: {} for e in highlightly.HOST}
+    jogos, com_jogador = {e: {} for e in highlightly.HOST}, set()
     for a in aps:
         l = linhas.get(a['id']) or {}
         aberta = a['status'] == 'PENDING' and not l.get('status_proposto')
@@ -1363,11 +1456,14 @@ def hl_acompanha(aps, linhas):
             aberto = (MEM.get(f"jogo:{g['esp']}:{g['id']}") or {}).get('estado') == 'vivo'
             if aberta or (aberto and agora >= j['utc'] + timedelta(minutes=highlightly.DUR[g['esp']])):
                 jogos[g['esp']][j['id']] = j
+            if aberta and PARCIAIS in ('ensaio', 'ligado') and pernas_de_jogador(l, g['esp'], g['id']):
+                com_jogador.add(j['id'])
         if aberta and any(isinstance(p, dict) and p.get('esp') == 'nba' for p in ((l.get('ficha') or {}).get('pernas') or [])):
             D = date.fromisoformat(a['data_evento'])
             for dia in (D - timedelta(days=1), D):
                 if HL.tem('nba', dia):
                     jogos['nba'].update({j['id']: j for j in HL.lista('nba', dia) or [] if prioridade(j, D) <= 1})
+    HL.com_jogador = com_jogador
     for esp, js in jogos.items():
         if js:
             HL.acompanha(esp, list(js.values()))
@@ -1383,6 +1479,7 @@ def ciclo(cli):
     req0, uso0 = N_REQ[0], [USO['ficha'][2], USO['casa'][2]]
     apostas = carrega_apostas(hoje)
     linhas = carrega_linhas([a['id'] for a in apostas]) if apostas else {}
+    acerta_linhas(apostas, linhas)
     gravar = {}
 
     # 1) ficha de quem ainda não tem (ou mudou de texto)
@@ -1407,7 +1504,7 @@ def ciclo(cli):
             f = fichas.get(a['n'])
             if f and isinstance(f.get('pernas'), list):
                 linhas[a['id']] = gravar[a['id']] = linha_nova(
-                    a['id'], h, agora, ficha={'pernas': f['pernas'], 'duvida': str(f.get('duvida') or '')}, ficha_em=iso(agora))
+                    a['id'], h, agora, ficha=acerta_ficha({'pernas': f['pernas'], 'duvida': str(f.get('duvida') or '')}, a), ficha_em=iso(agora))
                 feitas += 1
 
     # 2) apura quem está na vez (jogo do dia ou de antes, e hora de olhar)
@@ -1867,6 +1964,81 @@ def linha_entrada(a):
 def hora_brt(d):
     return d.astimezone(BRT).strftime('%H:%M')
 
+# ---- quanto cada jogador já fez: no intervalo, no 4º quarto e no fim (NBA)
+PARCIAIS = os.environ.get('AP_PARCIAIS', 'desligado').strip().lower()    # desligado | ensaio (só escreve no log) | ligado
+PARCIAL_LOG = {}                                                         # no ensaio: o que já foi pro log de cada jogo
+MET_CURTA = {'pontos': 'pts', 'rebotes': 'reb', 'assistencias': 'ast'}
+
+def pernas_de_jogador(l, esp, jid):
+    """As pernas desta aposta que são de jogador da NBA e deste jogo, na ordem do texto."""
+    fichas, out = (l.get('ficha') or {}).get('pernas') or [], []
+    if esp != 'nba':
+        return out
+    for g in (l.get('jogos') or []):
+        if isinstance(g, dict) and str(g.get('id')) == str(jid) and isinstance(g.get('k'), int) and g['k'] < len(fichas):
+            p = fichas[g['k']]
+            if (isinstance(p, dict) and p.get('tipo') == 'jogador' and p.get('jog') and p.get('met') and num(p.get('linha')) is not None
+                    and p.get('lado') in ('over', 'under') and (p.get('per') or 'jogo') == 'jogo'):
+                out.append(p)
+    return out
+
+def quanto_fez(p, v, acabou=False):
+    """Uma estatística contra a linha da aposta: '8/13 pts' (tem 8, precisa de 13), '14/13 pts ✅', '9 pts (até 12)', '13 pts (até 12) ❌'.
+    Com o jogo acabado, cada uma sai com ✅ ou ❌."""
+    linha, nome = num(p['linha']), '+'.join(MET_CURTA.get(x.strip(), x.strip()) for x in str(p['met']).split('+'))
+    if v == linha and (acabou or p['lado'] == 'under'):
+        return f'{v:g} {nome} (na linha)'            # linha inteira: parar nela devolve
+    if p['lado'] == 'over':
+        return f'{v:g}/{math.floor(linha) + 1} {nome}' + (' ✅' if v > linha else ' ❌' if acabou else '')
+    return f'{v:g} {nome} (até {math.ceil(linha) - 1})' + (' ❌' if v > linha else ' ✅' if acabou else '')
+
+def quanto_duplo(p, box, acabou=False):
+    """O duplo-duplo do jogador: 'duplo-duplo 1/2 (11 pts, 7 reb, 3 ast)', com quantas estatísticas já têm 10."""
+    chave = acha_jogador(p['jog'], box)
+    n = quantos_de_dez(next(j['stats'] for j in box if norm_p((j['nomes'] or [''])[0]) == chave))
+    precisa = DUPLO[p['met']]
+    return f"{p['met'].replace('_', '-')} {min(n, precisa)}/{precisa}" + (' ✅' if n >= precisa else ' ❌' if acabou else '') + f" ({numeros_do_duplo('nba', box, p['jog'])})"
+
+def linha_jogadores(pernas, box, acabou=False):
+    """'↳ 8/13 pts · 5/8 reb · 1/3 ast'; com mais de um jogador na aposta, o nome vai na frente dos números dele. Vazio se não deu pra ver nenhum."""
+    por_jogador = {}
+    for p in pernas:
+        try:
+            v = stat_na_lista('nba', box, p['jog'], p['met'])
+        except NaoSei:
+            continue
+        txt = (('não jogou' if acabou else 'ainda não jogou') if v == 'VOID' else quanto_duplo(p, box, acabou) if p['met'] in DUPLO
+               else quanto_fez(p, v, acabou))
+        lista = por_jogador.setdefault(p['jog'], [])
+        if txt not in lista:
+            lista.append(txt)
+    if not por_jogador:
+        return ''
+    um_so = len({p['jog'] for p in pernas}) == 1
+    return '↳ ' + ' · '.join(('' if um_so else nome + ' ') + ' · '.join(lista) for nome, lista in por_jogador.items())
+
+def com_numeros(linhas, box, apostas, esp, jid, acabou=False):
+    """As linhas da mensagem do jogo com os números dos jogadores embaixo de cada entrada. Devolve (linhas, tem algum número?)."""
+    out, tem = [], False
+    for linha, (a, l) in zip(linhas, apostas):
+        out.append(linha)
+        extra = linha_jogadores(pernas_de_jogador(l, esp, jid), box, acabou) if box else ''
+        if extra:
+            out.append(extra)
+            tem = True
+    return out, tem
+
+def box_do_fim(x):
+    """Os jogadores do jogo que acabou, do que a apuração já leu. Não pede nada a fonte nenhuma."""
+    if x.get('fonte') == 'hl':
+        return HL.box_final(x) if HL else []
+    v = RESUMOS.get((x['esp'], x['ev_id']))
+    return ((v[1] or {}).get('jogadores') or []) if v else []
+
+def onde_txt(onde):
+    """'intervalo' -> 'no intervalo'; 'prorrogação' -> 'na prorrogação'."""
+    return ('na ' if (onde or '').endswith('prorrogação') else 'no ') + (onde or 'jogo')
+
 def avisos():
     """Uma olhada: painel do dia e uma mensagem por jogo. Lê do banco e do placar; só escreve em apuracao_avisos."""
     if TG_MODO == 'desligado' and not ENSAIANDO[0]:
@@ -1883,6 +2055,7 @@ def avisos():
                    f'and(status.eq.PENDING,data_evento.gt.{d1},data_evento.lte.{d7}))&order=id.asc')
     aps = [a for a in aps if a['id'] not in PULAR and a.get('data_evento')]
     linhas = carrega_linhas([a['id'] for a in aps]) if aps else {}
+    acerta_linhas(aps, linhas)
     PLACARES.clear()
     hl_acompanha(aps, linhas)                               # com a segunda fonte, o placar é relido aqui, no passo que a cota aguenta
 
@@ -1970,6 +2143,32 @@ def avisos():
             return f"{BOLA[s]} {linha_entrada(a)} · já {NOME_ST[s]}" + (' (robô)' if l.get('classe') == 'apurou' else ' (robô, confere)')
         return f"🎯 {linha_entrada(a)}"
 
+    def corpo(j, topo, lista, box, onde='', acabou=False):
+        """O texto da mensagem do jogo: o topo e uma linha por entrada. Com os números dos jogadores (AP_PARCIAIS), eles vão embaixo
+        de cada entrada; em ensaio, só no log. O que não couber numa mensagem volta pro texto simples."""
+        linhas_a = [linha_aposta(a, l, acabou, j if acabou else None) for a, l in lista]
+        simples = '\n'.join([topo] + linhas_a)
+        if PARCIAIS not in ('ensaio', 'ligado') or not box:
+            return simples
+        cheias, tem = com_numeros(linhas_a, box, lista, j['esp'], j['id'], acabou)
+        if not tem:
+            return simples
+        cheio = '\n'.join([topo] + ([f'📊 Jogadores {onde}'] if onde else []) + cheias)
+        if len(cheio) > TETO_MSG:
+            return simples
+        if PARCIAIS == 'ligado':
+            return cheio
+        k = f"{j['esp']}:{j['id']}"
+        if PARCIAL_LOG.get(k) != (onde, acabou):                   # em ensaio: uma vez por leitura, no log
+            PARCIAL_LOG[k] = (onde, acabou)
+            log(f'PARCIAL (só no log) [{k}]:\n{cheio}')
+        return simples
+
+    def parcial_txt(x):
+        """Os números dos jogadores de agora: (lista, 'no intervalo (22:58)') ou ([], '')."""
+        p = HL.parcial(x) if PARCIAIS in ('ensaio', 'ligado') and hl_ativa() and x.get('fonte') == 'hl' else None
+        return (p['box'], f"{onde_txt(p['onde'])} ({hora_brt(p['quando'])})") if p else ([], '')
+
     # uma mensagem por jogo
     # placar fora: o jogo que já começou vai pro painel, sem placar. Com a segunda fonte, só conta o esporte em que ela também parou
     fora = None if hl_ativa() else fonte_fora()
@@ -1989,7 +2188,8 @@ def avisos():
             continue
         if x.get('estado') == 'in' or (not x['completo'] and x.get('estado') != 'post'):
             vivos.append(j)
-            txt = f"{placar_txt(j)} · {x.get('detalhe') or 'ao vivo'}\n" + '\n'.join(linha_aposta(a, l, False) for a, l in lista)
+            box, onde = parcial_txt(x)
+            txt = corpo(j, f"{placar_txt(j)} · {x.get('detalhe') or 'ao vivo'}", lista, box, onde)
             if e.get('estado') in (None, 'pre'):                      # o jogo começou: a partida e em que entrada estamos; toca fora do silêncio
                 comeco = 'Começou · ' if agora - j['inicio'] < timedelta(minutes=15) else 'Ao vivo · '     # pegou o jogo andando
                 av_manda(chave, f'{ic} {comeco}{txt}', 'vivo', novo=not e.get('msg_id'), avisa=True)
@@ -2007,11 +2207,13 @@ def avisos():
             if abertas and agora - desde < timedelta(minutes=12):
                 URGENTE.update(a['id'] for a in abertas)                   # pede a apuração já e espera a próxima olhada
                 if e.get('estado') == 'vivo':
-                    av_manda(chave, f"{ic} {placar_txt(j)} · fim de jogo\n" + '\n'.join(linha_aposta(a, l, False) for a, l in lista), 'vivo')
+                    box, onde = parcial_txt(x)                             # os últimos que leu, até sair o resultado
+                    av_manda(chave, corpo(j, f"{ic} {placar_txt(j)} · fim de jogo", lista, box, onde), 'vivo')
                 continue
-            fim = f"🏁 Fim · {placar_txt(j)}\n" + '\n'.join(linha_aposta(a, l, True, j) for a, l in lista)
+            box = box_do_fim(x) if PARCIAIS in ('ensaio', 'ligado') else []
+            fim = corpo(j, f"🏁 Fim · {placar_txt(j)}", lista, box, acabou=True)
             if e.get('msg_id') and e['msg_id'] > 0:
-                av_manda(chave, f"{ic} {placar_txt(j)} · fim de jogo\n" + '\n'.join(linha_aposta(a, l, True, j) for a, l in lista), 'vivo')
+                av_manda(chave, corpo(j, f"{ic} {placar_txt(j)} · fim de jogo", lista, box, acabou=True), 'vivo')
             if av_manda(chave + ':fim', fim, 'fim', novo=True, avisa=True, responde=(MEM.get(chave) or {}).get('msg_id')):
                 MEM.setdefault(chave, {})['estado'] = 'fim'
                 av_guarda(chave, estado='fim')
@@ -2161,7 +2363,7 @@ def ensaio_hl():
 AMOSTRAS = {}
 
 def amostra_hl(nome, dados):
-    """No ensaio: um exemplo de cada resposta da fonte no log, pra conferir o formato (o jogo ao vivo e o acabado também)."""
+    """Um exemplo de cada resposta da fonte no log, pra conferir o formato (o jogo ao vivo e o acabado também)."""
     e = highlightly.um(dados)
     lista = highlightly.varios(dados)
     achados = [(nome, e)] + [(f"{nome} · {str((x.get('state') or {}).get('description'))}", x) for x in lista if isinstance(x.get('state'), dict)]
@@ -2176,7 +2378,8 @@ def main():
         f"telegram {TG_MODO}" + (f' (manda de verdade a partir de {iso(TG_DESDE)})' if TG_MODO == 'ensaio' and TG_DESDE else '')
         + f' | fechamento das 7h: {"ligado" if FECHAMENTO else "desligado"}'
         + f' | marcadas diferente do placar: {"ligado" if DIVERGENCIAS else "desligado"}'
-        + f' | segunda fonte de placar (Highlightly): {HL_MODO if HL else "desligada" if HL_MODO == "desligado" else "sem chave"}')
+        + f' | segunda fonte de placar (Highlightly): {HL_MODO if HL else "desligada" if HL_MODO == "desligado" else "sem chave"}'
+        + f' | números dos jogadores: {PARCIAIS}')
     if not SB_KEY or not os.environ.get('ANTHROPIC_KEY'):
         log('ERRO: falta SUPABASE_KEY ou ANTHROPIC_KEY nas variáveis do serviço')
         time.sleep(600)
@@ -2185,7 +2388,7 @@ def main():
         log('aviso: telegram sem TELEGRAM_TOKEN ou TELEGRAM_CHAT; fica só no log')
     cli = cliente()
     prox_ciclo = prox_avisos = ensaio_ciclo = ensaio_avisos = 0.0
-    if HL and HL_MODO == 'ensaio':
+    if HL:
         HL.amostra = amostra_hl
     while True:
         if time.time() >= prox_ciclo or URGENTE:

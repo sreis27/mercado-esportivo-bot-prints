@@ -6,7 +6,8 @@ Entra quando a ESPN está fora: em 02/12/2026 ela passou a recusar o robô, e o 
 A cota é curta (100 consultas por dia no plano grátis), então o jeito de perguntar é outro:
 - a lista do dia é lida uma vez; depois só são relidos os jogos com aposta, juntando os do mesmo país ou liga num pedido só;
 - o passo entre uma leitura e outra é o que a cota aguenta até o último jogo do dia: a noite da NBA inteira cabe num pedido;
-- estatística e jogador só no fim do jogo, e só de jogo com aposta que precisa disso.
+- estatística e jogador só no fim do jogo, e só de jogo com aposta que precisa disso;
+- na NBA, com aposta de jogador, os números dele também no intervalo e no 4º quarto, se a cota der sem atrasar o placar.
 
 Os jogos saem no mesmo formato que o apurador usa com a ESPN, com o número começando por "hl" (não se confundem).
 Aqui só tem leitura: nada de banco, nada de Telegram. A chave vem de fora e nunca vai pro log.
@@ -28,6 +29,7 @@ PASSO_MIN, PASSO_MAX = 2, 45                                             # minut
 ASSENTA = {'futebol': 6, 'nba': 3}                                       # minutos do apito final até a estatística estar completa (a fonte a refaz a cada 5 e a cada 1)
 RELE = {'futebol': timedelta(minutes=60), 'nba': timedelta(minutes=4)}   # veio faltando: pergunta de novo depois disso
 TENTATIVAS = 4
+PASSO_PARCIAL = 8                                                        # minutos: se ler os números dos jogadores no meio do jogo deixar o placar mais lento que isso, não lê
 ACABOU = 'a cota de consultas do dia acabou'
 
 
@@ -114,6 +116,17 @@ def periodo_nba(p, desc, relogio):
     return ('fim do ' if desc == 'end period' and p <= 4 else '') + onde
 
 
+def marca(jogo):
+    """Os dois pontos do jogo da NBA em que vale ler os números dos jogadores: 'intervalo' (dele até o fim do 3º quarto) e
+    '4q' (dali em diante). None antes disso, com o jogo acabado e nos outros esportes."""
+    if jogo['esp'] != 'nba' or jogo['estado'] != 'in' or jogo['completo']:
+        return None
+    p, desc = jogo.get('periodo') or 0, jogo.get('desc')
+    if p >= 4 or (p == 3 and desc == 'end period'):
+        return '4q'
+    return 'intervalo' if p == 3 or desc == 'half time' or (p == 2 and desc == 'end period') else None
+
+
 def normaliza(esp, e, dia, norm):
     """Um jogo da fonte no formato do apurador. None se faltar o essencial. norm: o normalizador de nome do apurador."""
     utc = de_iso(e.get('date'))
@@ -153,7 +166,7 @@ def normaliza(esp, e, dia, norm):
     return {'esp': esp, 'id': f"hl{e['id']}", 'ev_id': f"hl{e['id']}", 'fonte': 'hl', 'num': e['id'],
             'liga': ' '.join(str(x) for x in (re.sub(r'\s+', '-', str(liga.get('name') or '').lower()), pais.get('name'), 'women' if fem else '') if x),
             'utc': utc, 'dia_brt': utc.astimezone(BRT).date(), 'dia_espn': dia, 'status': nome, 'completo': completo, 'estado': estado,
-            'detalhe': detalhe, 'times': times, 'detalhes': [], 'base': esp == 'futebol' and any(eh_base(n) for t in times for n in t['nomes']),
+            'detalhe': detalhe, 'desc': desc, 'periodo': inteiro(est.get('period')), 'times': times, 'detalhes': [], 'base': esp == 'futebol' and any(eh_base(n) for t in times for n in t['nomes']),
             'pais': pais.get('code'), 'liga_id': liga.get('id')}
 
 
@@ -310,6 +323,9 @@ class Highlightly:
         self.resumos = {}       # (esp, id) -> {'dados', 'quando', 'vezes', 'box', 'box_quando', 'box_vezes'}
         self.lances = {}        # (esp, id) -> resposta completa do jogo, quando ela já veio com o jogo acabado
         self.alvos = {e: [] for e in HOST}      # os jogos que cada esporte acompanha, da última vez (pra dividir a cota)
+        self.com_jogador = set()                # os jogos da NBA com aposta de jogador em aberto (quem diz é o apurador)
+        self.parciais = {}      # (esp, id) -> {'box', 'onde', 'quando', 'marcas'}: os números dos jogadores com o jogo andando
+        self.le_parciais = False                # a cota dá pra ler os parciais?
         self.junta = None       # a cota é uma só pros dois esportes? None = ainda não deu pra saber
         self.amostra = None     # no ensaio: função que recebe (nome, resposta crua)
 
@@ -473,7 +489,7 @@ class Highlightly:
         velho = self.agora().astimezone(BRT).date() - timedelta(days=4)
         for k in [k for k in self.dias if k[1] < velho]:
             for i in self.dias.pop(k)['ids']:
-                for onde in (self.jogos, self.resumos, self.lances):
+                for onde in (self.jogos, self.resumos, self.lances, self.parciais):
                     onde.pop((k[0], i), None)
 
     def jogo(self, esp, i):
@@ -531,15 +547,18 @@ class Highlightly:
             return PASSO_MIN
         fim = min(self.virada(agora), max(j['utc'] + timedelta(minutes=DUR[e] + 15) for e, js in abertos.items() for j in js))
         livre = self.resta(esp) - sum(len(js) for js in abertos.values()) - 3          # guarda uma leitura pro fim de cada jogo e uma folga
+        parciais = sum(self.faltam_parciais(j) for j in abertos.get('nba') or [])
         custo, t = 0, agora
         while t <= fim:
             for e, js in abertos.items():
                 roda = [j for j in js if j['utc'] <= t <= j['utc'] + timedelta(minutes=DUR[e] + 10)]
                 custo += len(self.cobre(e, roda)) if roda else 0
             t += timedelta(minutes=5)
-        if livre <= 0:
-            return PASSO_MAX
-        return max(PASSO_MIN, min(PASSO_MAX, custo * 5 / livre))
+        def minutos(livre):
+            return PASSO_MAX if livre <= 0 else max(PASSO_MIN, min(PASSO_MAX, custo * 5 / livre))
+        if 'nba' in abertos:                    # os números dos jogadores no meio do jogo só entram se o placar não ficar lento
+            self.le_parciais = minutos(livre - parciais) <= PASSO_PARCIAL
+        return minutos(livre - (parciais if self.le_parciais else 0))
 
     def acompanha(self, esp, jogos):
         """Relê os jogos com aposta que estão rolando, se já passou o passo. Devolve quantos pedidos fez."""
@@ -570,7 +589,36 @@ class Highlightly:
                 self.jogos[(esp, i)]['visto'] = self.agora()
         return feitos
 
+    # ---- os números dos jogadores com o jogo andando
+    def faltam_parciais(self, jogo):
+        """Quantas leituras dos jogadores este jogo ainda vai pedir antes do fim."""
+        if jogo['completo'] or jogo['id'] not in self.com_jogador:
+            return 0
+        return 2 - len((self.parciais.get((jogo['esp'], jogo['id'])) or {}).get('marcas') or ())
+
+    def parcial(self, jogo):
+        """Os números dos jogadores com o jogo andando: um pedido no intervalo e outro no 4º quarto, se a cota der. Devolve o
+        último que leu ({'box', 'onde', 'quando'}), que segue valendo até o próximo, ou None."""
+        k, m = (jogo['esp'], jogo['id']), marca(jogo)
+        with self.trava:
+            g = self.parciais.get(k)
+            if (m and m not in (g or {}).get('marcas', ()) and jogo['id'] in self.com_jogador and self.le_parciais
+                    and not self.em_pausa(jogo['esp'])):
+                g = self.parciais.setdefault(k, {'box': [], 'onde': '', 'quando': None, 'marcas': set()})
+                g['marcas'].update(('intervalo', '4q') if m == '4q' else (m,))
+                r = self.pede(jogo['esp'], f"/box-score/{jogo['num']}", nome='jogadores com o jogo andando')
+                box = jogadores_nba(r) if r is not None else []
+                if any(not x['fora'] for x in box):
+                    g.update(box=box, onde=jogo['detalhe'], quando=self.agora())
+                self.dorme(0.3)
+            return g if g and g['box'] else None
+
     # ---- o fim do jogo
+    def box_final(self, jogo):
+        """Os jogadores do jogo acabado, do que a apuração já leu e fechou. Não pede nada."""
+        g = self.resumos.get((jogo['esp'], jogo['id'])) or {}
+        return g.get('box') or [] if g.get('box_ok') else []
+
     def assentou(self, jogo):
         """Já deu tempo de a fonte fechar as estatísticas do jogo que acabou?"""
         return jogo['completo'] and self.agora() >= (jogo.get('fim_visto') or jogo['utc']) + timedelta(minutes=ASSENTA[jogo['esp']])
