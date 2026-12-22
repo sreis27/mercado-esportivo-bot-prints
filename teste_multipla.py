@@ -226,9 +226,9 @@ RELOGIO[0] = datetime(2026, 11, 21, 22, 40, tzinfo=timezone.utc)
 n_vivo = len(TG)
 roda(m.avisos)
 comecou = [t for t in textos(n_vivo) if t and 'Começou' in t]
-confere('começou o 2º jogo: a dupla viva em jogo, a morta já red',
+confere('começou o 2º jogo: a simples, a dupla viva em jogo e, no fim, a que já é red',
         (comecou or [''])[0].split('\n')[1:],
-        ['🎯 Dupla: Alfa FC + Gama FC @1,90 · R$ 100,00 · 1win', '🔴 Dupla: Beta FC + Gama FC @1,90 · R$ 100,00 · 1win · já red (robô)', '🎯 Gama FC @1,90 · R$ 100,00 · 1win'])
+        ['🎯 Gama FC @1,90 · R$ 100,00 · 1win', '🎯 Dupla: Alfa FC + Gama FC @1,90 · R$ 100,00 · 1win', '🔴 Dupla: Beta FC + Gama FC @1,90 · R$ 100,00 · 1win · já red (robô)'])
 FUT['20261121'] = [acabou('e21', '2026-11-21T22:30Z', 'Gama FC', 'Delta FC', 1, 0)]
 RELOGIO[0] = datetime(2026, 11, 21, 23, 40, tzinfo=timezone.utc)
 n2 = len(TG)
@@ -238,10 +238,10 @@ log3 = roda(lambda: m.ciclo(None))
 RELOGIO[0] = datetime(2026, 11, 21, 23, 42, tzinfo=timezone.utc)
 roda(m.avisos)
 fim2 = [t for t in textos(n2) if t and t.startswith('🏁 Fim')]
-confere('fim do 2º jogo: a dupla green, a que já tinha perdido red, a simples green',
+confere('fim do 2º jogo: a simples e a dupla green, e no fim a que já tinha perdido, red noutro jogo',
         (fim2 or [''])[0].split('\n')[1:],
-        ['🟢 Dupla: Alfa FC + Gama FC @1,90 · R$ 100,00 · 1win · green (robô)', '🔴 Dupla: Beta FC + Gama FC @1,90 · R$ 100,00 · 1win · red (robô)',
-         '🟢 Gama FC @1,90 · R$ 100,00 · 1win · green (robô)'])
+        ['🟢 Gama FC @1,90 · R$ 100,00 · 1win · green (robô)', '🟢 Dupla: Alfa FC + Gama FC @1,90 · R$ 100,00 · 1win · green (robô)',
+         '🔴 Dupla: Beta FC + Gama FC @1,90 · R$ 100,00 · 1win · red noutro jogo (robô)'])
 confere('d01 green no dia novo, sem ressalva', (TABELA['d01']['status_proposto'], TABELA['d01']['classe'], TABELA['d01']['fecharia']), ('WON', 'apurou', True))
 confere('d01 achou de novo a perna de ontem pelo nome', TABELA['d01']['jogos'][0]['id'], 'e20')
 confere('simples do Gama: green', TABELA['s01']['status_proposto'], 'WON')
@@ -281,15 +281,23 @@ confere('aposta mexida: a linha do robô fica com o texto antigo', TABELA['d01']
 CORRIDA[0] = False
 
 # ---------- regra pura
-r = {'status': None, 'pernas': [(0, 'WON', None, {'dia_brt': date(2026, 11, 20)}), (1, None, 'nao_terminou', {'dia_brt': date(2026, 11, 22)})]}
+G = lambda mes_dia, esp='futebol', noite=None: {'esp': esp, 'dia_brt': date(2026, 11, mes_dia), 'dia_espn': date(2026, 11, noite or mes_dia)}
+r = {'status': None, 'pernas': [(0, 'WON', None, G(20)), (1, None, 'nao_terminou', G(22))]}
 a = {'status': 'PENDING', 'D': date(2026, 11, 20)}
 confere('regra: green + jogo noutro dia = muda', m.data_seguinte(a, r), date(2026, 11, 22))
 confere('regra: aposta já marcada não muda', m.data_seguinte(dict(a, status='WON'), r), None)
 confere('regra: simples não muda', m.data_seguinte(a, dict(r, pernas=r['pernas'][1:])), None)
-confere('regra: perna devolvida também segue', m.data_seguinte(a, dict(r, pernas=[(0, 'VOID', None, {'dia_brt': date(2026, 11, 20)})] + r['pernas'][1:])), date(2026, 11, 22))
-confere('regra: falta perna hoje ainda = não muda', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'nao_terminou', {'dia_brt': date(2026, 11, 20)})])), None)
-confere('regra: a próxima é a mais cedo', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'nao_terminou', {'dia_brt': date(2026, 11, 21)})])), date(2026, 11, 21))
+confere('regra: perna devolvida também segue', m.data_seguinte(a, dict(r, pernas=[(0, 'VOID', None, G(20))] + r['pernas'][1:])), date(2026, 11, 22))
+confere('regra: falta perna hoje ainda = não muda', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'nao_terminou', G(20))])), None)
+confere('regra: a próxima é a mais cedo', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'nao_terminou', G(21))])), date(2026, 11, 21))
 confere('regra: aposta registrada no último dia (jeito antigo) não volta', m.data_seguinte(dict(a, D=date(2026, 11, 22)), r), None)
-confere('regra: perna que o robô não lê trava', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'mercado', {'dia_brt': date(2026, 11, 23)})])), None)
-confere('regra: nada acabou ainda = não muda', m.data_seguinte(a, dict(r, pernas=[(0, None, 'nao_terminou', {'dia_brt': date(2026, 11, 20)})] + r['pernas'][1:])), None)
+confere('regra: perna que o robô não lê trava', m.data_seguinte(a, dict(r, pernas=r['pernas'] + [(2, None, 'mercado', G(23))])), None)
+confere('regra: nada acabou ainda = não muda', m.data_seguinte(a, dict(r, pernas=[(0, None, 'nao_terminou', G(20))] + r['pernas'][1:])), None)
+# NBA: o jogo da 0h30 do dia 21 é da noite do dia 20 (é assim que a aposta é planilhada)
+nba = {'status': None, 'pernas': [(0, 'WON', None, G(20, 'nba')), (1, None, 'nao_terminou', G(21, 'nba', 20))]}
+confere('regra: o jogo da 0h30 da mesma noite não muda a data', m.data_seguinte(a, nba), None)
+confere('regra: o jogo da noite seguinte muda, e pra noite dele (o da 0h30 do dia 22 é da noite do 21)',
+        m.data_seguinte(a, dict(nba, pernas=nba['pernas'][:1] + [(1, None, 'nao_terminou', G(22, 'nba', 21))])), date(2026, 11, 21))
+confere('regra: no futebol, o jogo da 0h30 é do dia seguinte', m.data_seguinte(a, dict(r, pernas=r['pernas'][:1] + [(1, None, 'nao_terminou', G(21, 'futebol', 20))])), date(2026, 11, 21))
 print('FALHAS:', falhas)
+sys.exit(1 if falhas else 0)

@@ -417,3 +417,4 @@ except Exception as e:
     erro = str(e)
 confere('erro do Telegram não carrega o token', ('SEGREDO123' in erro, erro), (False, 'telegram sendMessage: ConnectionError'))
 print('FALHAS:', falhas)
+sys.exit(1 if falhas else 0)

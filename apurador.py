@@ -555,19 +555,29 @@ def sim_time(n, t):
         s = max(s, 0.95)
     return s
 
-def prioridade(j, D):
-    if j['dia_brt'] == D:
+NOTURNO = ('nba', 'nhl', 'nfl')     # esporte americano: a aposta é planilhada na noite do jogo, também quando ele começa depois da meia-noite daqui
+
+def noite_de(j):
+    """O dia em que a aposta deste jogo é planilhada: o da noite nos esportes americanos (o jogo da 0h30 é da noite anterior), o de Brasília nos outros."""
+    return j['dia_espn'] if j['esp'] in NOTURNO else j['dia_brt']
+
+def prioridade(j, D, criada=None):
+    """Quanto o jogo bate com o dia da aposta: 0 ou 1 é o dia dela; 2, o vizinho; 3, quase certo que não é o jogo dela.
+    3 = nos esportes americanos, o jogo de outra noite que já tinha acabado quando a aposta foi feita: em 18 e 21/11/2026, cinco duplas de
+    jogador, feitas de manhã e de tarde, saíram com os números do jogo da madrugada. Só vale com os dois times no texto (aposta planilhada
+    depois do jogo), e se não houver outro jogo deles."""
+    if noite_de(j) == D:
         return 0
-    if j['dia_espn'] == D:
-        return 1
-    return 2
+    if j['esp'] in NOTURNO and criada and criada >= j['utc'] + timedelta(minutes=DUR[j['esp']], hours=3):
+        return 3
+    return 1 if D in (j['dia_brt'], j['dia_espn']) else 2
 
 def rotulo_jogo(j):
     t0, t1 = j['times']
     casa, fora = (t0, t1) if t0['casa'] else (t1, t0)
     return f"{(casa['nomes'] or ['?'])[0]} {casa['placar']}x{fora['placar']} {(fora['nomes'] or ['?'])[0]} [{j['status'].replace('STATUS_', '')} {j['dia_brt']}]"
 
-def acha_jogo(p, D, fem):
+def acha_jogo(p, D, fem, criada=None):
     """Casa a perna com um jogo pelo nome dos times. Devolve (jogo, ia, motivo)."""
     esp = p['esp']
     a, b = norm(p.get('a')), norm(p.get('b'))
@@ -584,13 +594,13 @@ def acha_jogo(p, D, fem):
             i = min(sim_time(a, t1), sim_time(b, t0))
             s, ia = (d, 0) if d >= i else (i, 1)
             if s >= 0.86:          # igual, contido ou quase igual; parecido de longe (Clippers x Lakers) não vale
-                achados.append((prioridade(j, D), -s, j, ia))
+                achados.append((prioridade(j, D, criada), -s, j, ia))
         elif a or b:
             n = a or b
             s0, s1 = sim_time(n, t0), sim_time(n, t1)
             s, ix = (s0, 0) if s0 >= s1 else (s1, 1)
-            if s >= 0.9 and prioridade(j, D) <= 1:      # um time só é prova fraca: só vale jogo do próprio dia
-                achados.append((prioridade(j, D), -s, j, ix if a else 1 - ix))
+            if s >= 0.9 and prioridade(j, D, criada) <= 1:      # um time só é prova fraca: só vale jogo do próprio dia
+                achados.append((prioridade(j, D, criada), -s, j, ix if a else 1 - ix))
     if not achados:
         return None, None, 'sem_jogo'
     achados.sort(key=lambda x: (x[0], x[1]))
@@ -616,14 +626,46 @@ def acha_jogador(nome, lista, com_nota=False):
         return achou or (None, 0.0)
     return achou[0] if achou else None
 
-def acha_jogo_do_jogador(p, D):
+def onde_jogam(linhas, casados):
+    """Em que jogo está cada jogador, pelas apostas que dizem o jogo: {(esporte, nome): {id do jogo}}."""
+    onde = {}
+    def anota(p, jid):
+        if isinstance(p, dict) and p.get('tipo') == 'jogador' and p.get('jog'):
+            onde.setdefault((p.get('esp'), norm_p(p['jog'])), set()).add(str(jid))
+    for i, l in linhas.items():
+        pernas = (l.get('ficha') or {}).get('pernas') or []
+        for g in (l.get('jogos') or []):
+            if isinstance(g, dict) and g.get('como') in ('nome', 'modelo') and isinstance(g.get('k'), int) and g['k'] < len(pernas):
+                anota(pernas[g['k']], g.get('id'))
+        for k, p in enumerate(pernas):                          # e as que acabaram de achar o jogo, neste mesmo ciclo
+            j, _, como = casados.get((i, k)) or (None, None, None)
+            if j and como in ('nome', 'modelo'):
+                anota(p, j['id'])
+    return onde
+
+def jogo_da_noite(p, D, criada, onde):
+    """A aposta que só traz o nome do jogador ("Luke Kornet ... + Adem Bona ..."): o jogo dele na noite dela, pelas outras apostas que dizem
+    o jogo. None se nenhuma diz ou se elas não concordam. Nas 389 pernas assim de nov e dez/2026, achou 360 e não errou nenhuma."""
+    alvo = norm_p(p.get('jog'))
+    nomes = [alvo] if (p['esp'], alvo) in onde else [n for e, n in onde if e == p['esp'] and sim_p(alvo, n) >= 0.88]
+    ids = {i for n in nomes for i in onde[(p['esp'], n)]}
+    if not ids:
+        return None
+    dele = [(prioridade(j, D, criada), j) for j in candidatos(p['esp'], D) if j['id'] in ids]
+    for pr in (0, 1):
+        grupo = [j for x, j in dele if x == pr]
+        if grupo:
+            return grupo[0] if len(grupo) == 1 else None
+    return None
+
+def acha_jogo_do_jogador(p, D, criada=None):
     """Perna de jogador sem jogo no texto: procura o jogador nos jogos do dia que já terminaram."""
     esp = p['esp']
     if esp not in ('nba', 'nhl', 'nfl'):
         return None, None, 'sem_jogo'
     cands = candidatos(esp, D)
     for pr in (0, 1, 2):
-        grupo = [c for c in cands if prioridade(c, D) == pr]
+        grupo = [c for c in cands if prioridade(c, D, criada) == pr]
         achou, falta = [], False
         for j in grupo:
             if not j['completo']:
@@ -1157,7 +1199,7 @@ def data_seguinte(a, r):
         return None
     if any(p[2] != 'nao_terminou' or not p[3] for p in faltam):     # perna que o robô não sabe ler (sem jogo, mercado...) trava
         return None
-    prox = min(p[3]['dia_brt'] for p in faltam)
+    prox = min(noite_de(p[3]) for p in faltam)                      # o jogo da 0h30 é desta mesma noite: a aposta não muda de dia por ele
     return prox if prox > a['D'] else None
 
 
@@ -1226,7 +1268,7 @@ def esportes():
 def carrega_apostas(hoje):
     """Apostas com data de -ATRAS a +FRENTE dias (qualquer status) e as pendentes mais velhas, até 15 dias."""
     d0, d1, d15 = hoje - timedelta(days=ATRAS), hoje + timedelta(days=FRENTE), hoje - timedelta(days=15)
-    out = sb_todos('apostas?select=id,data_evento,evento,mercado,entrada,tipo_aposta,status,odd,esporte_id'
+    out = sb_todos('apostas?select=id,data_evento,evento,mercado,entrada,tipo_aposta,status,odd,esporte_id,criado_em'
                    f'&or=(and(data_evento.gte.{d0},data_evento.lte.{d1}),and(status.eq.PENDING,data_evento.gte.{d15},data_evento.lt.{d0}))'
                    '&order=data_evento.asc,id.asc')
     mapa, bons = esportes(), []
@@ -1234,7 +1276,7 @@ def carrega_apostas(hoje):
         if a['id'] in PULAR or not a.get('data_evento'):
             continue
         a['esporte'] = mapa.get(a.get('esporte_id')) or '(sem esporte)'
-        a['D'] = date.fromisoformat(a['data_evento'])
+        a['D'], a['criada'] = date.fromisoformat(a['data_evento']), de_iso(a.get('criado_em'))
         bons.append(a)
     return bons
 
@@ -1299,9 +1341,9 @@ def longe(g, D):
 
 def casa_lote(cli, vez, linhas):
     """Casa cada perna das apostas da vez com um jogo. Devolve {(aposta_id, k): (jogo|None, ia, como|motivo)}."""
-    casados, pendentes = {}, []
+    casados, pendentes, so_nome = {}, [], []
     for a in vez:
-        l = linhas[a['id']]
+        l, criada = linhas[a['id']], a.get('criada')
         f = l.get('ficha') or {}
         guardados = {g.get('k'): g for g in (l.get('jogos') or []) if isinstance(g, dict) and g.get('id')
                      and (g.get('como') in ('modelo', 'data') or longe(g, a['D']))}
@@ -1324,7 +1366,7 @@ def casa_lote(cli, vez, linhas):
                         casados[chave] = (j, int(g.get('ia') or 0), g.get('como'))
                         continue
                 if p.get('a') or p.get('b'):
-                    j, ia, motivo = acha_jogo(p, a['D'], fem_ap or bool(p.get('fem')))
+                    j, ia, motivo = acha_jogo(p, a['D'], fem_ap or bool(p.get('fem')), criada)
                     if not j and p.get('a') and p.get('b') and (a['id'], k, l['texto_hash']) not in JA_ADIANTE:
                         JA_ADIANTE.add((a['id'], k, l['texto_hash']))
                         j2, ia2 = acha_jogo_adiante(p, a['D'], fem_ap or bool(p.get('fem')))
@@ -1334,15 +1376,14 @@ def casa_lote(cli, vez, linhas):
                     if j:
                         casados[chave] = (j, ia, 'nome')
                     elif p.get('tipo') == 'jogador' and p.get('jog') and p['esp'] in ('nba', 'nhl', 'nfl'):
-                        j, ia, motivo = acha_jogo_do_jogador(p, a['D'])
+                        j, ia, motivo = acha_jogo_do_jogador(p, a['D'], criada)
                         casados[chave] = (j, ia, 'jogador_outro_jogo') if j else (None, None, motivo)
                     elif (a['id'], k, l['texto_hash']) not in JA_PERGUNTEI:
                         pendentes.append((chave, p, a, a['D']))
                     else:
                         casados[chave] = (None, None, motivo or 'sem_jogo')
                 elif p.get('tipo') == 'jogador' and p.get('jog'):
-                    j, ia, motivo = acha_jogo_do_jogador(p, a['D'])
-                    casados[chave] = (j, ia, 'jogador') if j else (None, None, motivo)
+                    so_nome.append((chave, p, a))           # sem time no texto: fica pro fim, quando já se sabe onde os outros jogam
                 else:
                     casados[chave] = (None, None, 'sem_jogo')
             except Exception:
@@ -1351,7 +1392,24 @@ def casa_lote(cli, vez, linhas):
         extra = casa_pelo_modelo(cli, pendentes)
         for chave, p, a, D in pendentes:
             JA_PERGUNTEI.add((chave[0], chave[1], linhas[chave[0]]['texto_hash']))
-            casados[chave] = (extra[chave][0], extra[chave][1], 'modelo') if chave in extra else (None, None, 'sem_jogo')
+            j, ia = extra.get(chave) or (None, None)
+            if j and prioridade(j, D, a.get('criada')) == 3 and not (p.get('a') and p.get('b')):
+                j = None                                # um time só, e o jogo já tinha acabado quando a aposta foi feita
+            casados[chave] = (j, ia, 'modelo') if j else (None, None, 'sem_jogo')
+    onde = onde_jogam(linhas, casados) if so_nome else {}
+    for chave, p, a in so_nome:
+        try:
+            j = jogo_da_noite(p, a['D'], a.get('criada'), onde)
+            if j and j['completo']:                     # o jogo acabou e o jogador não está nele: a outra aposta dizia o jogo errado
+                r = resumo(j, True)
+                j = None if r and r['jogadores'] and not acha_jogador(p['jog'], r['jogadores']) else j
+            if j:
+                casados[chave] = (j, 0, 'noite')
+            else:
+                j, ia, motivo = acha_jogo_do_jogador(p, a['D'], a.get('criada'))
+                casados[chave] = (j, ia, 'jogador') if j else (None, None, motivo)
+        except Exception:
+            log('ERRO ao casar', a['id'][:8], traceback.format_exc()[-400:].replace('\n', ' / '))
     return casados
 
 DUR = {'futebol': 115, 'nba': 150, 'nhl': 165, 'nfl': 200, 'mma': 30}      # minutos do início ao fim, em geral
@@ -1710,6 +1768,7 @@ def previsto(a, st):
     return (None, None) if k is None else (u * k, d * k)
 
 BOLA = {'WON': '🟢', 'HALF WON': '🟢', 'LOST': '🔴', 'HALF LOST': '🔴', 'VOID': '⚪'}
+NA_FILA = {'WON': 0, 'HALF WON': 1, 'VOID': 3, 'HALF LOST': 4, 'LOST': 5}      # a ordem na mensagem do jogo que acabou; sem resultado, no meio (2)
 NOME_ST = {'WON': 'green', 'HALF WON': 'meio green', 'LOST': 'red', 'HALF LOST': 'meio red', 'VOID': 'devolvida'}
 ICONE = {'futebol': '⚽', 'nba': '🏀', 'nhl': '🏒', 'nfl': '🏈', 'mma': '🥊'}
 POR_QUE = {'fora': '', 'sem_jogo': 'não achei o jogo', 'mercado': 'mercado que o robô ainda não lê', 'regra_casa': 'depende da regra da casa',
@@ -1930,10 +1989,32 @@ def texto_divergencias(lista):
         p += ['', f'… e mais {len(lista) - postas}']
     return '\n'.join(p + fim)
 
-def rotulo_aposta(a):
+def deste_jogo(a, l, jid):
+    """Da múltipla de jogadores em jogos diferentes, só o que é deste jogo e, no fim, quem está nos outros:
+    'Adem Bona Acima 9.5 Pontos, Acima 9.5 Rebotes (+ Luke Kornet)'. None se ela é de um jogo só ou se o texto não separa os jogadores."""
+    pernas = ((l or {}).get('ficha') or {}).get('pernas') or []
+    aqui = {g.get('k') for g in ((l or {}).get('jogos') or []) if isinstance(g, dict) and str(g.get('id')) == str(jid)}
+    if not aqui or len(aqui) >= len(pernas) or not all(isinstance(p, dict) and p.get('tipo') == 'jogador' and p.get('jog') for p in pernas):
+        return None
+    daqui = list(dict.fromkeys(p['jog'] for k, p in enumerate(pernas) if k in aqui))
+    outros = [n for n in dict.fromkeys(p['jog'] for k, p in enumerate(pernas) if k not in aqui) if n not in daqui]
+    partes, dono, vistos = [], None, set()
+    for x in re.split(r'\s\+\s', a.get('entrada') or ''):          # cada pedaço é do jogador que ele cita; sem nome, do pedaço de antes
+        citados = [n for n in daqui + outros if f' {norm_p(n)} ' in f' {norm_p(x)} ']
+        if len(citados) > 1:
+            return None
+        dono = citados[0] if citados else dono
+        vistos.update(citados)
+        if dono in daqui:
+            partes.append(x.strip())
+    if not outros or vistos != set(daqui + outros):
+        return None
+    return curto(' + '.join(partes), 70) + f" (+ {', '.join(outros[:2])}" + (f' e mais {len(outros) - 2}' if len(outros) > 2 else '') + ')'
+
+def rotulo_aposta(a, texto=None):
     tipo = (a.get('tipo_aposta') or '').strip()
     pre = (tipo + ': ') if tipo.lower() in ('dupla', 'tripla', 'multipla', 'múltipla') else ''
-    return pre + curto(a.get('entrada') or a.get('evento'), 70) + (f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else '')
+    return pre + (texto or curto(a.get('entrada') or a.get('evento'), 70)) + (f" @{fl(a.get('odd')):.2f}".replace('.', ',') if a.get('odd') else '')
 
 CASAS = {'quando': 0.0, 'mapa': {}}
 
@@ -1957,9 +2038,9 @@ def stake_txt(a):
     v = fl(a.get('stake_usd')) if usd else fl(a.get('stake_reais'))
     return din(v, 'USD' if usd else 'BRL') if v else ''
 
-def linha_entrada(a):
+def linha_entrada(a, texto=None):
     """A entrada como vai na mensagem do jogo: o que é, a odd, o valor e a casa."""
-    return ' · '.join(x for x in (rotulo_aposta(a), stake_txt(a), casa_de(a)) if x)
+    return ' · '.join(x for x in (rotulo_aposta(a, texto), stake_txt(a), casa_de(a)) if x)
 
 def hora_brt(d):
     return d.astimezone(BRT).strftime('%H:%M')
@@ -2098,6 +2179,11 @@ def avisos():
     def pernas_do_jogo(l, jid):
         return [g for g in (l.get('jogos') or []) if isinstance(g, dict) and str(g.get('id')) == str(jid)]
 
+    def perdeu_fora(l, jid):
+        """A múltipla perdeu noutro jogo, e não neste: o número do jogador daqui pode ter batido, e mesmo assim ela é red."""
+        perdidas = [str(g.get('id')) for g in (l.get('jogos') or []) if isinstance(g, dict) and g.get('st') == 'LOST']
+        return bool(perdidas) and str(jid) not in perdidas
+
     def perna_feita(l, jid):
         """As pernas desta aposta neste jogo já têm resultado: múltipla que segue viva nas outras não precisa esperar a apuração."""
         aqui = pernas_do_jogo(l, jid)
@@ -2120,13 +2206,15 @@ def avisos():
             txt += f" · a aposta fica em {d[8:10]}/{d[5:7]}"
         return txt
 
-    def linha_aposta(a, l, com_resultado, j=None):
+    def linha_aposta(a, l, com_resultado, j):
         st = a['status'] if a['status'] != 'PENDING' else (l.get('status_proposto') if com_resultado else None)
+        entrada = linha_entrada(a, deste_jogo(a, l, j['id']))
         if st in BOLA:
             quem = '' if a['status'] != 'PENDING' else (' (robô)' if l.get('classe') == 'apurou' else ' (robô, confere)')
-            return f"{BOLA[st]} {linha_entrada(a)} · {NOME_ST[st]}{quem}"
+            onde = ' noutro jogo' if st == 'LOST' and perdeu_fora(l, j['id']) else ''
+            return f"{BOLA[st]} {entrada} · {NOME_ST[st]}{onde}{quem}"
         if com_resultado:
-            aqui = pernas_do_jogo(l, j['id']) if j else []
+            aqui = pernas_do_jogo(l, j['id'])
             n = len((l.get('ficha') or {}).get('pernas') or [])
             feitas = [g for g in (l.get('jogos') or []) if isinstance(g, dict) and g.get('st')]
             if a['status'] == 'PENDING' and aqui and all(g.get('st') in BOLA and g.get('st') != 'LOST' for g in aqui) and n > len(feitas):
@@ -2136,17 +2224,26 @@ def avisos():
                     nome = NOME_ST[s] + (' nesta perna' if len(aqui) == 1 else ' nas pernas deste jogo')
                 else:
                     s, nome = 'WON', 'sem red nas pernas deste jogo'
-                return f"{BOLA[s]} {linha_entrada(a)} · {nome}; {segue_txt(a, l, j)}"
-            return f"⚪ {linha_entrada(a)} · sem apuração automática"
+                return f"{BOLA[s]} {entrada} · {nome}; {segue_txt(a, l, j)}"
+            return f"⚪ {entrada} · sem apuração automática"
         s = l.get('status_proposto')
         if a['status'] == 'PENDING' and s in BOLA:         # múltipla que já se decidiu num jogo anterior: não é mais entrada em jogo
-            return f"{BOLA[s]} {linha_entrada(a)} · já {NOME_ST[s]}" + (' (robô)' if l.get('classe') == 'apurou' else ' (robô, confere)')
-        return f"🎯 {linha_entrada(a)}"
+            return f"{BOLA[s]} {entrada} · já {NOME_ST[s]}" + (' (robô)' if l.get('classe') == 'apurou' else ' (robô, confere)')
+        return f"🎯 {entrada}"
+
+    def ordem(a, l, j, acabou):
+        """A ordem das entradas na mensagem: as do mesmo jogador juntas, a simples antes da múltipla. Com o jogo andando, a que já se
+        decidiu vai pro fim; com o jogo acabado, os greens primeiro e os reds por último."""
+        st = a['status'] if a['status'] != 'PENDING' else l.get('status_proposto')
+        daqui = pernas_do_jogo(l, j['id'])
+        quem = next((norm_p(p['jog']) for p in pernas_de_jogador(l, j['esp'], j['id'])), '')
+        return (NA_FILA.get(st, 2) if acabou else st in BOLA, quem, len((l.get('ficha') or {}).get('pernas') or []) > len(daqui), a['id'])
 
     def corpo(j, topo, lista, box, onde='', acabou=False):
         """O texto da mensagem do jogo: o topo e uma linha por entrada. Com os números dos jogadores (AP_PARCIAIS), eles vão embaixo
         de cada entrada; em ensaio, só no log. O que não couber numa mensagem volta pro texto simples."""
-        linhas_a = [linha_aposta(a, l, acabou, j if acabou else None) for a, l in lista]
+        lista = sorted(lista, key=lambda al: ordem(*al, j, acabou))
+        linhas_a = [linha_aposta(a, l, acabou, j) for a, l in lista]
         simples = '\n'.join([topo] + linhas_a)
         if PARCIAIS not in ('ensaio', 'ligado') or not box:
             return simples
@@ -2178,7 +2275,7 @@ def avisos():
         chave = f"jogo:{j['esp']}:{j['id']}"
         e = MEM.get(chave) or {}
         x = j['agora']
-        lista = sorted(j['apostas'].values(), key=lambda al: al[0]['id'])
+        lista = list(j['apostas'].values())
         ic = ICONE.get(j['esp'], '•')
         if x is None or x.get('estado') == 'pre':
             if j['inicio'] > agora:

@@ -5,7 +5,8 @@
    a chave recusada, a cota separada ou uma só pros dois esportes;
 3) o robô inteiro com a ESPN recusando: acha o jogo, avisa que começou, edita o placar, dá o resultado e propõe;
 4) o ensaio: faz tudo isso só no log, sem gravar e sem mandar nada.
-5) os números dos jogadores da NBA na mensagem do jogo: no intervalo, no 4º quarto e no fim, só se a cota der.
+5) os números dos jogadores da NBA na mensagem do jogo: no intervalo, no 4º quarto e no fim, só se a cota der;
+6) a dupla que só traz os nomes dos jogadores, em jogos diferentes da mesma noite: aparece nos dois jogos, desde o começo.
 """
 import os, sys, json, re, io, copy, contextlib
 from datetime import date, datetime, timedelta, timezone
@@ -448,12 +449,12 @@ box21((12, 4, 5), (10, 3, 1), (30, 45), (0, 0, 0, 0))
 poe('Half time', 2, ((30, 25), (28, 28))); passa(8)
 t = do_jogo().split('\n')
 confere('no intervalo: uma leitura, e os números embaixo de cada entrada', (leituras(), t[0], re.sub(r'\d\d:\d\d', 'HH:MM', t[1])), (1, '🏀 Los Angeles Lakers 55x56 Utah Jazz · intervalo', '📊 Jogadores no intervalo (HH:MM)'))
-confere('um jogador: só os números; dois: o nome na frente; quem não entrou; e a que não é de jogador fica sem a linha', [x for x in t[2:]],
-        ['🎯 LeBron 25+ pontos e 8+ rebotes @1,90 · R$ 500,00 · 1win', '↳ 12/25 pts · 4/8 reb',
+confere('um jogador: só os números; dois: o nome na frente; quem não entrou; e a que não é de jogador fica sem a linha (as do mesmo jogador juntas)', [x for x in t[2:]],
+        ['🎯 Lakers ML @1,90 · R$ 500,00 · 1win',
+         '🎯 LeBron 25+ pontos e 8+ rebotes @1,90 · R$ 500,00 · 1win', '↳ 12/25 pts · 4/8 reb',
          '🎯 LeBron 5+ ast e Davis 10+ reb @1,90 · R$ 500,00 · 1win', '↳ LeBron James 5/5 ast ✅ · Anthony Davis 3/10 reb',
-         '🎯 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win', '↳ ainda não jogou',
-         '🎯 Lakers ML @1,90 · R$ 500,00 · 1win',
-         '🎯 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win', '↳ 5/8 ast · duplo-duplo 1/2 (12 pts, 4 reb, 5 ast)'])
+         '🎯 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win', '↳ 5/8 ast · duplo-duplo 1/2 (12 pts, 4 reb, 5 ast)',
+         '🎯 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win', '↳ ainda não jogou'])
 poe('In progress', 3, ((30, 25, 12), (28, 28, 9))); passa(14)
 confere('no 3º quarto não lê de novo: o placar anda e os números do intervalo ficam', (leituras(), do_jogo().split('\n')[0], '📊 Jogadores no intervalo' in do_jogo(), '↳ 12/25 pts · 4/8 reb' in do_jogo()),
         (1, '🏀 Los Angeles Lakers 67x65 Utah Jazz · 3º quarto', True, True))
@@ -465,13 +466,13 @@ poe('Finished', 4, ((30, 25, 20, 26), (28, 28, 20, 16))); passa(1)
 confere('o jogo acabou e o resultado ainda não saiu: ficam os últimos números', (do_jogo().split('\n')[0], '📊 Jogadores no 4º quarto' in do_jogo()), ('🏀 Los Angeles Lakers 101x92 Utah Jazz · fim de jogo', True))
 passa(20)
 fim = [t for t in textos('sendMessage') if t.startswith('🏁')]
-confere('no fim, os números finais ao lado de cada resultado', [x for x in (fim or [''])[0].split('\n')],
+confere('no fim, os números finais ao lado de cada resultado, os greens primeiro', [x for x in (fim or [''])[0].split('\n')],
         ['🏁 Fim · Los Angeles Lakers 101x92 Utah Jazz',
+         '🟢 Lakers ML @1,90 · R$ 500,00 · 1win · green (robô)',
          '🟢 LeBron 25+ pontos e 8+ rebotes @1,90 · R$ 500,00 · 1win · green (robô)', '↳ 27/25 pts ✅ · 9/8 reb ✅',
          '🟢 LeBron 5+ ast e Davis 10+ reb @1,90 · R$ 500,00 · 1win · green (robô)', '↳ LeBron James 8/5 ast ✅ · Anthony Davis 12/10 reb ✅',
-         '🔴 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 12 pts (até 9) ❌',
-         '🟢 Lakers ML @1,90 · R$ 500,00 · 1win · green (robô)',
-         '🔴 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 8/8 ast ✅ · duplo-duplo 1/2 ❌ (27 pts, 9 reb, 8 ast)'])
+         '🔴 LeBron James 8+ Assistências, LeBron James Duplo Duplo @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 8/8 ast ✅ · duplo-duplo 1/2 ❌ (27 pts, 9 reb, 8 ast)',
+         '🔴 Kessler menos de 9.5 pontos @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 12 pts (até 9) ❌'])
 confere('a mensagem do jogo também fica com os números finais, e o jogo inteiro gastou 3 leituras de jogador', (do_jogo().split('\n')[0], '↳ 27/25 pts ✅ · 9/8 reb ✅' in do_jogo(), '📊' in do_jogo(), leituras()),
         ('🏀 Los Angeles Lakers 101x92 Utah Jazz · fim de jogo', True, False, 3))
 confere('o dia coube na cota', COTA['nba'] > 0, True)
@@ -492,6 +493,56 @@ noite('desligado')
 box21((12, 4, 5), (10, 3, 1), (30, 45))
 poe('Half time', 2, ((30, 25), (28, 28))); passa(10)
 confere('desligado, nem lê', (leituras(), '↳' in do_jogo()), (0, False))
+m.PARCIAIS = 'desligado'
+
+# ---------- 6) a dupla só com os nomes, em dois jogos: um às 21h e outro à 0h30 (a mesma noite)
+so = lambda jog, met, linha: dict(esp='nba', tipo='jogador', jog=jog, met=met, lado='over', linha=linha)
+FICHAS.update({'Celtics x Heat': [dict(so('Jayson Tatum', 'pontos', 9.5), a='Celtics', b='Heat')], 'Suns x Nuggets': [dict(so('Devin Booker', 'pontos', 19.5), a='Suns', b='Nuggets')],
+               'Dupla 10 e 20': [so('Jayson Tatum', 'pontos', 9.5), so('Jayson Tatum', 'rebotes', 4.5), so('Devin Booker', 'pontos', 19.5)],
+               'Dupla 40 e 20': [so('Jayson Tatum', 'pontos', 39.5), so('Devin Booker', 'pontos', 19.5)]})
+def dupla(i, evento, entrada, tipo='Dupla'):
+    return dict(aposta(i, evento, entrada, 'NBA'), tipo_aposta=tipo, criado_em='2026-11-09T17:00:00+00:00')
+APOSTAS_6 = [dupla('p1', 'Celtics x Heat', 'Tatum 10+ pts', 'Simples'), dupla('p2', 'Suns x Nuggets', 'Booker 20+ pts', 'Simples'),
+             dupla('p3', 'Dupla 10 e 20', 'Jayson Tatum 10+ pts, 5+ reb + Devin Booker 20+ pts'), dupla('p4', 'Dupla 40 e 20', 'Jayson Tatum 40+ pts + Devin Booker 20+ pts')]
+def poe_jogo(i, desc, periodo, casa, fora):
+    JOGOS['nba'][i]['state'].update(description=desc, period=periodo, clock='5:00', score={'homeTeam': list(casa), 'awayTeam': list(fora)})
+def box(i, *do_time):
+    BOX[('nba', i)] = [{'team': {'id': i * 10 + 1 + n}, 'boxScores': [pp(*x) for x in t]} for n, t in enumerate(do_time)]
+def ultimo(time_casa, comeco=''):
+    """As linhas da última versão da mensagem deste jogo (a do resultado com o comeco '🏁')."""
+    return ([t for t in textos() if time_casa in t.split('\n')[0] and t.startswith(comeco or '🏀')] or [''])[-1].split('\n')
+as_(23, 40); limpa('ligado'); m.PARCIAIS = 'ligado'; m.PARCIAL_LOG.clear(); SAIDA.clear(); BOX.clear()
+JOGOS['soccer'] = {}
+JOGOS['nba'] = {22: nba(22, 'Boston Celtics', 'Miami Heat', '2026-11-10T00:00:00.000Z'), 23: nba(23, 'Phoenix Suns', 'Denver Nuggets', '2026-11-10T03:30:00.000Z')}
+APOSTAS[:] = copy.deepcopy(APOSTAS_6)
+passa(12)
+confere('antes dos jogos, a dupla só com os nomes já sabe os dois jogos, pelas outras apostas', [(x['k'], x['id'], x['como']) for x in TABELA['p3']['jogos']], [(0, 'hl22', 'noite'), (1, 'hl22', 'noite'), (2, 'hl23', 'noite')])
+as_(0, 4, dia=10); poe_jogo(22, 'In progress', 1, (5,), (4,)); passa(8)
+confere('o jogo começou: cada dupla com o que é deste jogo e quem está no outro', ultimo('Celtics')[1:],
+        ['🎯 Tatum 10+ pts @1,90 · R$ 500,00 · 1win', '🎯 Dupla: Jayson Tatum 10+ pts, 5+ reb (+ Devin Booker) @1,90 · R$ 500,00 · 1win', '🎯 Dupla: Jayson Tatum 40+ pts (+ Devin Booker) @1,90 · R$ 500,00 · 1win'])
+box(22, [('Jayson Tatum', 8, 4, 1), ('Outro Celtic', 47, 0, 0)], [('Um do Heat', 50, 0, 0)])
+poe_jogo(22, 'Half time', 2, (30, 25), (26, 24)); passa(8)
+confere('no intervalo, os números só de quem joga aqui', [x for x in ultimo('Celtics') if x.startswith('↳')], ['↳ 8/10 pts', '↳ 8/10 pts · 4/5 reb', '↳ 8/40 pts'])
+box(22, [('Jayson Tatum', 21, 7, 1), ('Outro Celtic', 80, 0, 0)], [('Um do Heat', 90, 0, 0)])
+as_(2, 30, dia=10); poe_jogo(22, 'Finished', 4, (30, 25, 20, 26), (26, 24, 20, 20)); passa(20)
+confere('o primeiro jogo acabou: uma segue viva pro da 0h30, a outra já é red', ultimo('Celtics', '🏁'),
+        ['🏁 Fim · Boston Celtics 101x90 Miami Heat',
+         '🟢 Tatum 10+ pts @1,90 · R$ 500,00 · 1win · green (robô)', '↳ 21/10 pts ✅',
+         '🟢 Dupla: Jayson Tatum 10+ pts, 5+ reb (+ Devin Booker) @1,90 · R$ 500,00 · 1win · green nas pernas deste jogo; segue amanhã às 00:30 em Phoenix Suns x Denver Nuggets', '↳ 21/10 pts ✅ · 7/5 reb ✅',
+         '🔴 Dupla: Jayson Tatum 40+ pts (+ Devin Booker) @1,90 · R$ 500,00 · 1win · red (robô)', '↳ 21/40 pts ❌'])
+confere('o jogo da 0h30 é da mesma noite: a dupla viva não muda de dia, e a outra já tem o red', ([a['data_evento'] for a in APOSTAS], 'mudar a data' in ''.join(SAIDA), TABELA['p3']['status_proposto'], TABELA['p4']['status_proposto']), (['2026-11-09'] * 4, False, None, 'LOST'))
+as_(3, 34, dia=10); poe_jogo(23, 'In progress', 1, (4,), (6,)); passa(8)
+confere('no segundo jogo: a viva como entrada, a que já perdeu diz isso', ultimo('Suns')[1:],
+        ['🎯 Booker 20+ pts @1,90 · R$ 500,00 · 1win', '🎯 Dupla: Devin Booker 20+ pts (+ Jayson Tatum) @1,90 · R$ 500,00 · 1win', '🔴 Dupla: Devin Booker 20+ pts (+ Jayson Tatum) @1,90 · R$ 500,00 · 1win · já red (robô)'])
+box(23, [('Devin Booker', 28, 3, 6), ('Outro Sun', 72, 0, 0)], [('Um do Nuggets', 95, 0, 0)])
+as_(6, 0, dia=10); poe_jogo(23, 'Finished', 4, (30, 25, 20, 25), (30, 20, 25, 20)); passa(20)
+confere('o segundo acabou: a dupla fecha', ultimo('Suns', '🏁'),
+        ['🏁 Fim · Phoenix Suns 100x95 Denver Nuggets',
+         '🟢 Booker 20+ pts @1,90 · R$ 500,00 · 1win · green (robô)', '↳ 28/20 pts ✅',
+         '🟢 Dupla: Devin Booker 20+ pts (+ Jayson Tatum) @1,90 · R$ 500,00 · 1win · green (robô)', '↳ 28/20 pts ✅',
+         '🔴 Dupla: Devin Booker 20+ pts (+ Jayson Tatum) @1,90 · R$ 500,00 · 1win · red noutro jogo (robô)', '↳ 28/20 pts ✅'])
+confere('leituras de jogador: 2 no primeiro jogo (o intervalo e o fim) e 1 no segundo (o fim), as mesmas que sem as duplas', leituras(), 3)
+print(f"      (NBA: {100 - COTA['nba']} consultas)")
 m.PARCIAIS = 'desligado'
 
 print('\nFALHAS:', falhas)
