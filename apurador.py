@@ -314,6 +314,14 @@ def duvida_que_fica(txt, pernas):
             fica.append(x)
     return '; '.join(fica)
 
+def duvida_do_evento(duvida, lista, pernas):
+    """A dúvida é só do nome do time que veio cortado ("evento cortado ('New Yor...'); li como New York Knicks") e quem responde é o jogo:
+    todas as pernas são de jogador e cada um estava no jogo achado. Aí não pede conferência."""
+    partes = [x for x in re.split(r'\s*;\s*', duvida or '') if x]
+    return (bool(partes) and all(re.match(r"evento (veio )?cortad|(li|assumi) (como |o (primeiro|segundo) time como |[A-ZÀ-Ý])", x) for x in partes)
+            and re.match(r'evento', partes[0]) is not None and all(isinstance(p, dict) and p.get('tipo') == 'jogador' for p in lista)
+            and len(pernas) == len(lista) and all(s in ('WON', 'LOST') for _, s, _, _ in pernas))
+
 
 # ------------------------------------------------------------------ fonte de placar
 SES = requests.Session()
@@ -1179,7 +1187,7 @@ def apura_aposta(a, f, casados):
         return {'status': None, 'classe': 'ficha', 'motivo': 'ficha sem pernas', 'ressalvas': [], 'jogos': [], 'pernas': []}
     st, cl, txt, ress = junta_pernas(res)
     duvida = (f.get('duvida') or '').strip()
-    if st and duvida:
+    if st and duvida and not duvida_do_evento(duvida, lista, pernas):
         ress = ress + ['leitura com dúvida: ' + duvida]
     return {'status': st, 'classe': cl, 'motivo': txt, 'ressalvas': ress, 'jogos': jogos, 'pernas': pernas}
 

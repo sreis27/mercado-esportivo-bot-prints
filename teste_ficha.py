@@ -84,6 +84,16 @@ joga(18, 9, 9)
 confere('duplo-duplo que faltou', resultado('Josh Hart Duplo Duplo', [OUTRO])[0], 'LOST')
 joga(12, 10, 10)
 confere('triplo-duplo feito', resultado('Josh Hart 10+ Rebotes, Triplo Duplo', [j('Josh Hart', 'rebotes', 10), OUTRO])[:2], ('WON', []))
+joga(12, 10, 10)
+doze = lambda d, pernas=None: resultado('Josh Hart Acima 11.5 Pontos', pernas or [j('Josh Hart', 'pontos', 11.5)], d)[:2]
+confere('só o nome do time veio cortado, e o jogador estava no jogo achado: não precisa conferir', [doze(d) for d in (
+    "evento cortado com '...'; li o segundo time como Phoenix Suns", "evento cortado ('New Yor...'); li como New York Knicks", "evento cortado ('Bro...'); assumi Brooklyn Nets",
+    "evento cortado ('Los Angeles La...'); li como Lakers, mas pode ser Clippers")], [('WON', [])] * 4)
+confere('com outra dúvida junto, ou com a entrada cortada, fica', [doze(d) for d in (
+    "evento cortado ('New Yor...'); a 3ª seleção está cortada no texto", "entrada cortada com '...'; li como pontos", "li como New York Knicks")],
+    [('WON', ['leitura com dúvida: ' + d]) for d in ("evento cortado ('New Yor...'); a 3ª seleção está cortada no texto", "entrada cortada com '...'; li como pontos", "li como New York Knicks")])
+ML = {'esp': 'nba', 'a': 'Knicks', 'b': 'Cavaliers', 'tipo': 'vencedor', 'lado': 'a'}
+confere('aposta no time, com o time cortado: fica', doze("evento cortado ('Cle...'); li como Cleveland Cavaliers", [ML]), ('WON', ["leitura com dúvida: evento cortado ('Cle...'); li como Cleveland Cavaliers"]))
 joga(4, 12, 3, tocos=10)
 confere('tocos e roubos também contam', resultado('Josh Hart Duplo Duplo', [OUTRO]), ('WON', [], 'Josh Hart duplo-duplo: sim (4 pts, 12 reb, 3 ast, 10 tocos)'))
 joga(0, 0, 0, fora=True)
