@@ -8,11 +8,14 @@ no grupo. Não marca resultado nem apaga aposta. Em `apostas` faz uma coisa só,
 jogos em dias diferentes fica no dia do 1º jogo; se as pernas que já acabaram não perderam, ela passa pro dia do jogo
 seguinte (fica no histórico da aposta como "Robô"; AP_MULTIPLA_DATA=desligado desliga).
 Na dúvida, não propõe; e quando propõe com ressalva, diz qual.
+
+O placar vem da ESPN e, com ela fora, da Highlightly (highlightly.py), só no futebol e na NBA e só das apostas em aberto.
 """
-import os, re, sys, json, time, hashlib, unicodedata, threading, traceback, concurrent.futures as cf
+import os, re, sys, copy, json, time, hashlib, contextlib, unicodedata, threading, traceback, concurrent.futures as cf
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import requests
+import highlightly
 
 SB_URL = 'https://yfdrifvhsiumdxgypkjm.supabase.co'
 SB_KEY = os.environ.get('SUPABASE_KEY', '')
@@ -32,13 +35,17 @@ MULTIPLA_DATA = os.environ.get('AP_MULTIPLA_DATA', 'ligado').strip().lower() != 
 ROBO = 'Robô'                                                  # nome do robô no histórico das apostas
 USO = {'ficha': [0, 0, 0, 0, 0], 'casa': [0, 0, 0, 0, 0]}      # entrada nova, saída, chamadas, cache lido, cache escrito
 N_REQ = [0]
+# a segunda fonte de placar: desligado | ensaio (o robô inteiro com ela, só no log: não grava e não manda nada) | ligado
+HL_MODO = os.environ.get('HIGHLIGHTLY_MODO', 'ensaio').strip().lower()
+ENSAIANDO = [False]                                            # True enquanto roda o ensaio da segunda fonte
+MUDO = [0]                                                     # leituras de placar que nenhuma fonte respondeu
 
 
 def agora_utc():
     return datetime.now(timezone.utc)
 
 def log(*a):
-    print(*a, flush=True)
+    print(*(('ENSAIO HL |',) if ENSAIANDO[0] else ()), *a, flush=True)
 
 def iso(d):
     return d.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if d else None
@@ -360,19 +367,51 @@ def normaliza(esp, e, d_espn):
             log('E|normaliza', traceback.format_exc()[-300:].replace('\n', ' / '))
     return out
 
+HL = highlightly.Highlightly(os.environ['HIGHLIGHTLY_KEY'].strip(), norm, log, agora=lambda: agora_utc(), dorme=lambda s: time.sleep(s)) \
+    if os.environ.get('HIGHLIGHTLY_KEY', '').strip() and HL_MODO in ('ensaio', 'ligado') else None
+
+def hl_ativa():
+    """A segunda fonte vale agora? No ensaio, só dentro dele: o resto do robô segue como se ela não existisse."""
+    return HL is not None and (HL_MODO == 'ligado' or ENSAIANDO[0])
+
+def hl_pode(esp, d, vizinho=False):
+    """A Highlightly pode ler este dia sem estourar a cota: a rodada da NBA é um pedido só; a lista do futebol são vários,
+    e só vale a de hoje e, pra aposta que ficou aberta, a de ontem. Dia já lido não custa nada."""
+    if not hl_ativa() or esp not in highlightly.HOST:
+        return False
+    if HL.tem(esp, d):
+        return True
+    dias = (d - agora_utc().astimezone(BRT).date()).days
+    return -2 <= dias <= 1 if esp == 'nba' else (not vizinho and dias in (0, -1))
+
+def tem_fonte(esp, d, vizinho=False):
+    """Alguma fonte responde por este esporte neste dia? Com a ESPN no ar, sempre; com ela fora, o que a Highlightly cobre."""
+    return not (hl_ativa() and fonte_fora()) or hl_pode(esp, d, vizinho)
+
 PLACARES, RESUMOS = {}, {}      # PLACARES é limpo a cada ciclo; RESUMOS guarda (quando, dados)
 
 def jogos_do_dia(esp, d):
     k = (esp, d.strftime('%Y%m%d'))
     if k not in PLACARES:
-        j = espn(f'{ESPN}/{CAM[esp]}/scoreboard?dates={k[1]}&limit=900') or {}
-        PLACARES[k] = [x for e in (j.get('events') or []) for x in normaliza(esp, e, d)]
+        if hl_ativa() and HL.tem(esp, d):              # dia que já está com a Highlightly fica com ela: os jogos têm o número dela
+            PLACARES[k] = HL.lista(esp, d) or []
+            return PLACARES[k]
+        j = espn(f'{ESPN}/{CAM[esp]}/scoreboard?dates={k[1]}&limit=900')
         time.sleep(0.12)
+        if j is None and fonte_fora():
+            lista = HL.lista(esp, d) if hl_pode(esp, d) else None
+            if lista is None:
+                MUDO[0] += 1
+            PLACARES[k] = lista or []
+        else:
+            PLACARES[k] = [x for e in ((j or {}).get('events') or []) for x in normaliza(esp, e, d)]
     return PLACARES[k]
 
 def candidatos(esp, D):
     vistos = {}
     for dd in (0, -1, 1):
+        if dd and not tem_fonte(esp, D + timedelta(days=dd), vizinho=True):
+            continue
         for j in jogos_do_dia(esp, D + timedelta(days=dd)):
             vistos.setdefault(j['id'], j)
     return [j for j in vistos.values() if abs((j['dia_brt'] - D).days) <= 1]
@@ -413,14 +452,23 @@ def enxuga(esp, r):
         out['linhas'][str(c.get('id'))] = [inteiro(l.get('displayValue')) for l in (c.get('linescores') or []) if isinstance(l, dict)]
     return out
 
-def resumo(jogo):
-    """Resumo do jogo (estatísticas e jogadores). Jogo recente é relido a cada 10 min: os números ainda mudam."""
+def resumo(jogo, jogadores=False):
+    """Resumo do jogo (estatísticas e jogadores). Jogo recente é relido a cada 10 min: os números ainda mudam.
+    jogadores: quem chama precisa dos jogadores (na Highlightly, é outro pedido)."""
+    if jogo.get('fonte') == 'hl':
+        r = HL.resumo(jogo, jogadores) if HL else None
+        if r is None and (HL is None or HL.em_pausa(jogo['esp'])):
+            MUDO[0] += 1
+        return r
     k = (jogo['esp'], jogo['ev_id'])
     v = RESUMOS.get(k)
     validade = 600 if agora_utc() - jogo['utc'] < timedelta(hours=8) else 172800
     if v and time.time() - v[0] < validade:
         return v[1]
     r = espn(f"{ESPN}/{CAM[jogo['esp']]}/summary?event={jogo['ev_id']}")
+    if r is None and fonte_fora():                  # a fonte não respondeu: não vale guardar "sem dado"
+        MUDO[0] += 1
+        return None
     d = enxuga(jogo['esp'], r) if isinstance(r, dict) else None
     if len(RESUMOS) > 500:
         for kk in sorted(RESUMOS, key=lambda x: RESUMOS[x][0])[:200]:
@@ -461,6 +509,8 @@ def acha_jogo(p, D, fem):
     cands = candidatos(esp, D)
     if esp == 'futebol':
         cands = [j for j in cands if eh_fem(j) == bool(fem)]
+        if not (highlightly.eh_base(p.get('a')) or highlightly.eh_base(p.get('b'))):
+            cands = [j for j in cands if not j.get('base')]            # sub-20, time B e reservas: só se a aposta diz
     achados = []
     for j in cands:
         t0, t1 = j['times']
@@ -509,11 +559,12 @@ def acha_jogo_do_jogador(p, D):
     cands = candidatos(esp, D)
     for pr in (0, 1, 2):
         grupo = [c for c in cands if prioridade(c, D) == pr]
-        achou = []
+        achou, falta = [], False
         for j in grupo:
             if not j['completo']:
                 continue
-            r = resumo(j)
+            r = resumo(j, True)
+            falta = falta or (j.get('fonte') == 'hl' and not (r and r['jogadores']))
             if r:
                 chave, nota = acha_jogador(p.get('jog'), r['jogadores'], True)
                 if chave:
@@ -524,9 +575,17 @@ def acha_jogo_do_jogador(p, D):
             if len(tops) == 1:
                 return tops[0], 0, None
             return None, None, 'ambiguo'
-        if pr <= 1 and any(not j['completo'] for j in grupo):
-            return None, None, 'aguarda'          # o jogo dele pode ser um dos que ainda não acabaram
+        if pr <= 1 and (falta or any(not j['completo'] for j in grupo)):
+            return None, None, 'aguarda'          # o jogo dele pode ser um dos que ainda não acabaram, ou que a fonte ainda não fechou
     return None, None, 'sem_jogo'
+
+def mais_parecidos(cands, itens, teto=160):
+    """A Highlightly tem centenas de jogos por dia: pro modelo vão só os mais parecidos com o que se procura."""
+    if len(cands) <= teto:
+        return cands
+    nomes = {norm(p.get(k)) for _, p, _ in itens for k in ('a', 'b')} - {''}
+    nota = lambda j: max([sim_time(n, t) for n in nomes for t in j['times']] or [0.0])
+    return sorted(cands, key=nota, reverse=True)[:teto]
 
 def casa_pelo_modelo(cli, pendentes):
     """pendentes: [(chave, perna, aposta, D)]. Devolve {chave: (jogo, ia)} só para o que o modelo casou."""
@@ -537,7 +596,7 @@ def casa_pelo_modelo(cli, pendentes):
 
     def um(item):
         (esp, D), itens = item
-        cands = [j for j in candidatos(esp, D) if prioridade(j, D) <= 1]
+        cands = mais_parecidos([j for j in candidatos(esp, D) if prioridade(j, D) <= 1], itens)
         if not cands:
             return {}
         porid = {j['id']: j for j in cands}
@@ -687,7 +746,7 @@ MET_NHL = {'gols': 'goals', 'assistencias': 'assists', 'chutes': 'shotsTotal', '
 def stat_jogador(jogo, nome, met):
     """Valor da estatística do jogador no jogo, ou 'VOID' se ele não jogou."""
     esp = jogo['esp']
-    r = resumo(jogo)
+    r = resumo(jogo, True)
     if not r or not r['jogadores']:
         raise NaoSei('sem_dado', 'fonte sem jogadores deste jogo')
     chave = acha_jogador(nome, r['jogadores'])
@@ -1032,6 +1091,9 @@ def sb_todos(path):
 
 def sb_grava(linhas):
     """Escrita do robô nas tabelas dele (apuracoes aqui; apuracao_avisos e apuracao_divergencias nos avisos). Em apostas, só sb_muda_data."""
+    if ENSAIANDO[0]:
+        LINHAS_ENSAIO.update({l['aposta_id']: copy.deepcopy(l) for l in linhas})
+        return
     for i in range(0, len(linhas), 200):
         r = requests.post(f'{SB_URL}/rest/v1/apuracoes?on_conflict=aposta_id',
                           headers=_cab({'Prefer': 'resolution=merge-duplicates,return=minimal'}),
@@ -1042,6 +1104,8 @@ def sb_muda_data(a, nova):
     """A única escrita do robô em apostas: a múltipla que segue viva passa pro dia do jogo seguinte (pedido do Samuel, 15/11).
     Só muda se a aposta ainda está pendente e na data que o robô leu; fica no histórico dela como "Robô".
     Devolve False se a aposta mudou no meio do caminho (aí não mexe)."""
+    if ENSAIANDO[0]:
+        return False
     r = requests.patch(f"{SB_URL}/rest/v1/apostas?id=eq.{a['id']}&status=eq.PENDING&data_evento=eq.{a['data_evento']}",
                        headers=_cab({'Prefer': 'return=representation'}),
                        data=json.dumps({'data_evento': str(nova), 'atualizado_em': iso(agora_utc()), 'atualizado_por': ROBO},
@@ -1081,11 +1145,18 @@ def carrega_apostas(hoje):
         bons.append(a)
     return bons
 
+LINHAS_ENSAIO = {}       # as linhas do ensaio da segunda fonte, por cima das do banco
+
 def carrega_linhas(ids):
     out = {}
     for i in range(0, len(ids), 120):
         for l in sb_get('apuracoes?select=*&aposta_id=in.(' + ','.join(ids[i:i + 120]) + ')'):
             out[l['aposta_id']] = l
+    if ENSAIANDO[0]:
+        for i in ids:
+            l = LINHAS_ENSAIO.get(i)
+            if l and (i not in out or out[i].get('texto_hash') == l.get('texto_hash')):
+                out[i] = copy.deepcopy(l)
     return out
 
 def resumo_txt(a):
@@ -1114,6 +1185,8 @@ def acha_jogo_adiante(p, D, fem):
         return None, None
     achados = {}
     for dd in range(2, 8):
+        if not tem_fonte(p['esp'], D + timedelta(days=dd), vizinho=True):
+            continue
         for j in jogos_do_dia(p['esp'], D + timedelta(days=dd)):
             if p['esp'] == 'futebol' and eh_fem(j) != bool(fem):
                 continue
@@ -1146,6 +1219,11 @@ def casa_lote(cli, vez, linhas):
             chave = (a['id'], k)
             try:
                 g = guardados.get(k)
+                if g and g.get('dia_espn') and not tem_fonte(p['esp'], date.fromisoformat(g['dia_espn'])):
+                    g = None                            # o jogo guardado é da fonte que está fora
+                if not g and not tem_fonte(p['esp'], a['D']):
+                    casados[chave] = (None, None, 'aguarda')       # esporte (ou dia) sem fonte agora: a perna espera
+                    continue
                 if g:                                   # esta perna já foi casada antes (pelo modelo ou pela busca adiante): reaproveita
                     lista = jogos_do_dia(p['esp'], date.fromisoformat(g['dia_espn'])) if g.get('dia_espn') else candidatos(p['esp'], a['D'])
                     j = next((x for x in lista if x['id'] == str(g.get('id'))), None)
@@ -1246,6 +1324,54 @@ def atualiza(l, a, r, agora, hoje):
 
 
 # ------------------------------------------------------------------ ciclo
+def da_hl(g):
+    return str((g or {}).get('id') or '').startswith('hl')
+
+def olha_agora(a, l):
+    """Dá pra olhar esta aposta neste ciclo? Com a ESPN fora, a Highlightly responde por futebol e NBA, e só pra aposta em
+    aberto: a cota de consultas é curta."""
+    if not (hl_ativa() and fonte_fora()):
+        return True
+    pernas = [p for p in ((l.get('ficha') or {}).get('pernas') or []) if isinstance(p, dict) and p.get('esp') in CAM]
+    return not pernas or (a['status'] == 'PENDING' and any(hl_pode(p['esp'], a['D']) for p in pernas))
+
+def troca_de_fonte(a, l):
+    """O jogo desta aposta foi achado na ESPN, que caiu: acha de novo na Highlightly, sem esperar a hora marcada."""
+    return (hl_ativa() and bool(fonte_fora()) and a['status'] == 'PENDING'
+            and any(not da_hl(g) and hl_pode(g.get('esp'), a['D']) for g in (l.get('jogos') or []) if isinstance(g, dict)))
+
+def hl_acompanha(aps, linhas):
+    """Relê o placar dos jogos da Highlightly que interessam: os das apostas em aberto que o robô ainda não resolveu, os que têm
+    mensagem aberta no grupo e já deviam ter acabado e, na NBA, a rodada inteira (é o mesmo pedido, e serve pra aposta de jogador
+    que não diz o jogo). Quem decide a hora de ler é a cota."""
+    if not hl_ativa():
+        return
+    agora = agora_utc()
+    jogos = {e: {} for e in highlightly.HOST}
+    for a in aps:
+        l = linhas.get(a['id']) or {}
+        aberta = a['status'] == 'PENDING' and not l.get('status_proposto')
+        for g in (l.get('jogos') or []):
+            if not isinstance(g, dict) or not da_hl(g) or g.get('esp') not in jogos or not g.get('dia_espn'):
+                continue
+            dia, ini = date.fromisoformat(g['dia_espn']), de_iso(g.get('inicio'))
+            if not HL.jogo(g['esp'], g['id']) and ini and -8 <= (ini - agora).total_seconds() / 3600 <= 20 and hl_pode(g['esp'], dia):
+                HL.lista(g['esp'], dia)                # o robô reiniciou: a lista do dia volta uma vez
+            j = HL.jogo(g['esp'], g['id'])
+            if not j:
+                continue
+            aberto = (MEM.get(f"jogo:{g['esp']}:{g['id']}") or {}).get('estado') == 'vivo'
+            if aberta or (aberto and agora >= j['utc'] + timedelta(minutes=highlightly.DUR[g['esp']])):
+                jogos[g['esp']][j['id']] = j
+        if aberta and any(isinstance(p, dict) and p.get('esp') == 'nba' for p in ((l.get('ficha') or {}).get('pernas') or [])):
+            D = date.fromisoformat(a['data_evento'])
+            for dia in (D - timedelta(days=1), D):
+                if HL.tem('nba', dia):
+                    jogos['nba'].update({j['id']: j for j in HL.lista('nba', dia) or [] if prioridade(j, D) <= 1})
+    for esp, js in jogos.items():
+        if js:
+            HL.acompanha(esp, list(js.values()))
+
 def curto(s, n):
     s = re.sub(r'\s+', ' ', str(s or ''))
     return s if len(s) <= n else s[:n - 1] + '…'
@@ -1271,7 +1397,7 @@ def ciclo(cli):
             fora += 1
         else:
             pedir.append((a, h))
-    pedir = pedir[:MAX_FICHAS]
+    pedir = [] if ENSAIANDO[0] else pedir[:MAX_FICHAS]
     feitas = 0
     if pedir:
         for n, (a, _) in enumerate(pedir):
@@ -1292,28 +1418,36 @@ def ciclo(cli):
         if not l or l.get('final') or not l.get('ficha') or a['D'] > limite or l.get('texto_hash') != resumo_txt(a):
             continue
         px = de_iso(l.get('proxima_em'))
-        if px and px > agora and a['id'] not in URGENTE:
+        if px and px > agora and a['id'] not in URGENTE and not troca_de_fonte(a, l):
             continue
         vez.append(a)
     adiadas = 0
-    if vez and em_pausa():                          # placar fora: nem tenta; cada aposta fica como está e volta quando a pausa acabar
+    if hl_ativa():
+        if vez and not em_pausa():                  # a ESPN voltou? pergunta uma vez por pausa, com ou sem a segunda fonte
+            espn(f"{ESPN}/{CAM['nba']}/scoreboard?dates={hoje.strftime('%Y%m%d')}&limit=900")
+        hl_acompanha(apostas, linhas)
+        boas = [a for a in vez if olha_agora(a, linhas[a['id']])]
+        adiadas, vez = len(vez) - len(boas), boas
+    elif vez and em_pausa():                        # placar fora: nem tenta; cada aposta fica como está e volta quando a pausa acabar
         adiadas, vez = len(vez), []
-    falhas0 = FONTE['falhas']
+    mudo0 = MUDO[0]
     ja0 = (set(JA_PERGUNTEI), set(JA_ADIANTE))
     casados = casa_lote(cli, vez, linhas) if vez else {}
+    mudo_casar = MUDO[0] > mudo0
     propostas = movidas = 0
     for a in vez:
         l = linhas[a['id']]
+        mudo1 = MUDO[0]
         try:
             r = apura_aposta(a, l['ficha'], casados)
         except Exception:
             r = {'status': None, 'classe': 'erro', 'motivo': traceback.format_exc()[-300:].replace('\n', ' / '), 'ressalvas': [], 'jogos': []}
-        if FONTE['falhas'] > falhas0 and not r['status']:
+        if (mudo_casar or MUDO[0] > mudo1) and not r['status']:
             adiadas += 1                            # a fonte falhou neste ciclo: "não achei o jogo" pode ser só isso; a linha fica como estava
             continue
         atualiza(l, a, r, agora, hoje)
         gravar[a['id']] = l
-        nova = data_seguinte(a, r) if MULTIPLA_DATA else None
+        nova = data_seguinte(a, r) if MULTIPLA_DATA and not ENSAIANDO[0] else None
         if nova:
             try:
                 velha = a['data_evento']
@@ -1333,7 +1467,7 @@ def ciclo(cli):
             log(f"PROPOSTA {a['id'][:8]} {a['data_evento']} {a['esporte']} | {curto(a.get('evento'), 40)} ~ {curto(a.get('entrada'), 60)} | "
                 f"robô {r['status']} ({l['classe']}) | aposta {a['status']}{igual} | {curto(l['motivo'], 220)}")
 
-    if FONTE['falhas'] > falhas0:                   # o que o robô "já tentou" com a fonte fora não conta: tenta de novo quando ela voltar
+    if mudo_casar:                                  # o que o robô "já tentou" com a fonte fora não conta: tenta de novo quando ela voltar
         JA_PERGUNTEI.intersection_update(ja0[0])
         JA_ADIANTE.intersection_update(ja0[1])
     URGENTE.clear()
@@ -1343,6 +1477,8 @@ def ciclo(cli):
     fora_txt = ''
     if fonte_fora():
         fora_txt = f" | placar fora desde {fonte_fora().astimezone(BRT).strftime('%H:%M')} ({FONTE['motivo']}): {adiadas} adiada(s)"
+    if hl_ativa():
+        fora_txt += f' | highlightly: {HL.situacao()}'
     log(f"ciclo {agora.astimezone(BRT).strftime('%d/%m %H:%M')} | apostas na janela {len(apostas)} | fichas novas {feitas} | sem fonte {fora} | "
         f"na vez {len(vez)} | propostas {propostas} | datas mudadas {movidas} | abertas {abertas} | placar {N_REQ[0] - req0} pedidos | "
         f"modelo {USO['ficha'][2] - uso0[0]}+{USO['casa'][2] - uso0[1]} chamadas{fora_txt}")
@@ -1361,11 +1497,12 @@ TETO_HORA = 90                                                          # mensag
 MEM = {}            # chave -> {'msg_id', 'texto', 'estado', 'quando'}; em modo ligado também vai pra tabela apuracao_avisos
 MEM_OK = [False]    # já carregou da tabela?
 ENVIOS = []         # horários das mensagens novas (pra trava)
+PAINEL_LOG = [0.0]  # no ensaio da segunda fonte, o painel inteiro vai pro log de meia em meia hora; o resto, só a primeira linha
 URGENTE = set()     # apostas pra apurar já: o jogo acabou de terminar
 SEMANA = ('seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom')
 
 def tg_vivo():
-    return bool(TG_TOKEN and TG_CHAT) and (TG_MODO == 'ligado' or (TG_MODO == 'ensaio' and TG_DESDE is not None and agora_utc() >= TG_DESDE))
+    return not ENSAIANDO[0] and bool(TG_TOKEN and TG_CHAT) and (TG_MODO == 'ligado' or (TG_MODO == 'ensaio' and TG_DESDE is not None and agora_utc() >= TG_DESDE))
 
 def silencio():
     """Das 23h às 7h (Brasília) nenhuma mensagem toca; o resultado chega do mesmo jeito, sem som."""
@@ -1416,7 +1553,11 @@ def av_manda(chave, texto, estado, novo=False, avisa=False, responde=None):
         return False
     vivo = tg_vivo()
     if not vivo:
-        log(f"ENSAIO [{chave}] {'NOVA' if (novo or not e.get('msg_id')) else 'edita'}{' (com aviso)' if avisa else ''}:\n{texto}")
+        nova = novo or not e.get('msg_id')
+        curta = ENSAIANDO[0] and not nova and not (chave.startswith('painel:') and time.time() - PAINEL_LOG[0] > 1800)
+        if chave.startswith('painel:') and not curta:
+            PAINEL_LOG[0] = time.time()
+        log(f"ENSAIO [{chave}] {'NOVA' if nova else 'edita'}{' (com aviso)' if avisa else ''}:" + (' ' + texto.split('\n')[0] if curta else '\n' + texto))
         av_guarda(chave, texto=texto, estado=estado, msg_id=e.get('msg_id') or (-1 if not novo else -2))
         return True
     try:
@@ -1728,7 +1869,7 @@ def hora_brt(d):
 
 def avisos():
     """Uma olhada: painel do dia e uma mensagem por jogo. Lê do banco e do placar; só escreve em apuracao_avisos."""
-    if TG_MODO == 'desligado':
+    if TG_MODO == 'desligado' and not ENSAIANDO[0]:
         return
     av_carrega()
     agora = agora_utc()
@@ -1743,6 +1884,7 @@ def avisos():
     aps = [a for a in aps if a['id'] not in PULAR and a.get('data_evento')]
     linhas = carrega_linhas([a['id'] for a in aps]) if aps else {}
     PLACARES.clear()
+    hl_acompanha(aps, linhas)                               # com a segunda fonte, o placar é relido aqui, no passo que a cota aguenta
 
     # jogos com aposta: chave -> dados
     jogos = {}
@@ -1829,7 +1971,9 @@ def avisos():
         return f"🎯 {linha_entrada(a)}"
 
     # uma mensagem por jogo
-    fora = fonte_fora()                             # placar fora: o jogo que já começou vai pro painel, sem placar
+    # placar fora: o jogo que já começou vai pro painel, sem placar. Com a segunda fonte, só conta o esporte em que ela também parou
+    fora = None if hl_ativa() else fonte_fora()
+    parados = {e: HL.fora(e) for e in highlightly.HOST if HL.fora(e)} if hl_ativa() and fonte_fora() else {}
     vivos, seguir, sem_placar = [], [], []
     for chave_j, j in sorted(jogos.items(), key=lambda x: x[1]['inicio']):
         chave = f"jogo:{j['esp']}:{j['id']}"
@@ -1840,7 +1984,7 @@ def avisos():
         if x is None or x.get('estado') == 'pre':
             if j['inicio'] > agora:
                 seguir.append(j)
-            elif fora and x is None and e.get('estado') != 'fim' and agora - j['inicio'] < timedelta(minutes=DUR.get(j['esp'], 120) + 60):
+            elif (fora or parados) and x is None and e.get('estado') != 'fim' and agora - j['inicio'] < timedelta(minutes=DUR.get(j['esp'], 120) + 60):
                 sem_placar.append(j)
             continue
         if x.get('estado') == 'in' or (not x['completo'] and x.get('estado') != 'post'):
@@ -1913,13 +2057,15 @@ def avisos():
         if fora:
             p += ['', f"⚠️ Placar ao vivo parado desde {hora_brt(fora)}: a ESPN não está respondendo ao robô. "
                       "Os avisos dos jogos voltam sozinhos quando ela responder."]
-            if sem_placar:
-                p.append('▶️ Já começaram (sem placar)')
-                for j in sem_placar[:12]:
-                    p.append(f"{ICONE.get(j['esp'], '•')} {hora_brt(j['inicio'])} {j['casa']} x {j['fora']} · {len(j['apostas'])} "
-                             + ('entrada' if len(j['apostas']) == 1 else 'entradas'))
-                if len(sem_placar) > 12:
-                    p.append(f'e mais {len(sem_placar) - 12}')
+        for esp, desde in parados.items():
+            p += ['', f"⚠️ Placar {'do futebol' if esp == 'futebol' else 'da NBA'} parado desde {hora_brt(desde)}: {HL.recado(esp)}."]
+        if sem_placar:
+            p.append('▶️ Já começaram (sem placar)')
+            for j in sem_placar[:12]:
+                p.append(f"{ICONE.get(j['esp'], '•')} {hora_brt(j['inicio'])} {j['casa']} x {j['fora']} · {len(j['apostas'])} "
+                         + ('entrada' if len(j['apostas']) == 1 else 'entradas'))
+            if len(sem_placar) > 12:
+                p.append(f'e mais {len(sem_placar) - 12}')
         if vivos:
             p += ['', '▶️ Ao vivo']
             for j in vivos[:12]:
@@ -1958,7 +2104,7 @@ def avisos():
                 log('aviso: não consegui fixar o painel:', str(ex)[:160])
 
     # fechamento de ontem: sai às 7h, com som, e vai sendo corrigido no lugar conforme as baixas entram (AP_FECHAMENTO=desligado: não sai)
-    if FECHAMENTO and brt.hour >= 7:
+    if FECHAMENTO and not ENSAIANDO[0] and brt.hour >= 7:
         ontem = brt.date() - timedelta(days=1)
         chave = f'fechamento:{ontem}'
         e = MEM.get(chave) or {}
@@ -1972,7 +2118,7 @@ def avisos():
     # marcadas diferente do placar: uma vez por dia, logo depois do fechamento e sem som; corrigida no lugar quando alguma sai da lista
     # (AP_DIVERGENCIAS=desligado: não sai, e a tabela apuracao_divergencias para de ser mantida; religada, ela se põe em dia
     # com as propostas dos últimos 45 dias)
-    if DIVERGENCIAS and brt.hour >= 7:
+    if DIVERGENCIAS and not ENSAIANDO[0] and brt.hour >= 7:
         chave = f'divergencias:{brt.date()}'
         e = MEM.get(chave) or {}
         if e.get('msg_id') or brt.hour < 12:
@@ -1990,12 +2136,47 @@ def avisos():
 
 
 
+# ------------------------------------------------------------------ ensaio da segunda fonte de placar
+MEMORIA_ENSAIO = {'mem': {}, 'urgente': set(), 'perguntei': set(), 'adiante': set()}
+
+@contextlib.contextmanager
+def ensaio_hl():
+    """O robô inteiro com a Highlightly, à parte do de verdade: tem a memória dele, não grava no banco e não manda nada no grupo."""
+    pares = (('mem', MEM), ('urgente', URGENTE), ('perguntei', JA_PERGUNTEI), ('adiante', JA_ADIANTE))
+    de_verdade = {k: copy.copy(v) for k, v in pares}
+    for k, v in pares:
+        v.clear()
+        v.update(MEMORIA_ENSAIO[k])
+    ENSAIANDO[0] = True
+    try:
+        yield
+    finally:
+        ENSAIANDO[0] = False
+        for k, v in pares:
+            MEMORIA_ENSAIO[k] = copy.copy(v)
+            v.clear()
+            v.update(de_verdade[k])
+        PLACARES.clear()
+
+AMOSTRAS = {}
+
+def amostra_hl(nome, dados):
+    """No ensaio: um exemplo de cada resposta da fonte no log, pra conferir o formato (o jogo ao vivo e o acabado também)."""
+    e = highlightly.um(dados)
+    lista = highlightly.varios(dados)
+    achados = [(nome, e)] + [(f"{nome} · {str((x.get('state') or {}).get('description'))}", x) for x in lista if isinstance(x.get('state'), dict)]
+    for rotulo, x in achados:
+        if x and rotulo not in AMOSTRAS and len(AMOSTRAS) < 40:
+            AMOSTRAS[rotulo] = True
+            log(f'amostra [{rotulo}]', json.dumps(x, ensure_ascii=False)[:2600])
+
 def main():
     log(f'apurador EM SOMBRA (só propõe; não marca resultado) | múltipla que segue viva muda de dia: {"sim" if MULTIPLA_DATA else "não"} | '
         f'modelo {MODELO} | ciclo {CICLO}s | janela -{ATRAS}/+{FRENTE} dias | '
         f"telegram {TG_MODO}" + (f' (manda de verdade a partir de {iso(TG_DESDE)})' if TG_MODO == 'ensaio' and TG_DESDE else '')
         + f' | fechamento das 7h: {"ligado" if FECHAMENTO else "desligado"}'
-        + f' | marcadas diferente do placar: {"ligado" if DIVERGENCIAS else "desligado"}')
+        + f' | marcadas diferente do placar: {"ligado" if DIVERGENCIAS else "desligado"}'
+        + f' | segunda fonte de placar (Highlightly): {HL_MODO if HL else "desligada" if HL_MODO == "desligado" else "sem chave"}')
     if not SB_KEY or not os.environ.get('ANTHROPIC_KEY'):
         log('ERRO: falta SUPABASE_KEY ou ANTHROPIC_KEY nas variáveis do serviço')
         time.sleep(600)
@@ -2003,7 +2184,9 @@ def main():
     if TG_MODO != 'desligado' and not (TG_TOKEN and TG_CHAT):
         log('aviso: telegram sem TELEGRAM_TOKEN ou TELEGRAM_CHAT; fica só no log')
     cli = cliente()
-    prox_ciclo = prox_avisos = 0.0
+    prox_ciclo = prox_avisos = ensaio_ciclo = ensaio_avisos = 0.0
+    if HL and HL_MODO == 'ensaio':
+        HL.amostra = amostra_hl
     while True:
         if time.time() >= prox_ciclo or URGENTE:
             try:
@@ -2017,6 +2200,17 @@ def main():
             except Exception:
                 log('ERRO nos avisos:', traceback.format_exc()[-1200:].replace('\n', ' / '))
             prox_avisos = time.time() + AVISOS
+        if HL and HL_MODO == 'ensaio':
+            with ensaio_hl():
+                try:
+                    if time.time() >= ensaio_ciclo or URGENTE:
+                        ensaio_ciclo = time.time() + CICLO
+                        ciclo(cli)
+                    if time.time() >= ensaio_avisos:
+                        ensaio_avisos = time.time() + AVISOS
+                        avisos()
+                except Exception:
+                    log('ERRO:', traceback.format_exc()[-1500:].replace('\n', ' / '))
         time.sleep(15)
 
 
